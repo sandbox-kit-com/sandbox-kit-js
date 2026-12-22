@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>A lamp of IoT Sandbox Kit</title>
+<!-- Run "npm run build" first, then serve this folder's parent: npx http-server -->
+<h1>Lamp</h1>
+<form><input name="url" size="60" placeholder="https://iot.sandbox-kit.com/v1/w/&lt;ID&gt;" required> <button>Start</button></form>
+<p id="lamp" style="font-size: 4rem">⚫</p>
+<pre id="log"></pre>
+<script src="../dist/sandbox-kit-iot.js"></script>
+<script>
+  const log = (line) => { document.getElementById('log').textContent = line + '\n' + document.getElementById('log').textContent; };
+  document.querySelector('form').onsubmit = (e) => {
+    e.preventDefault();
+    const device = new SandboxKit.Device({ url: e.target.url.value, hardwareId: 'lamp-page', hardware: 'browser' });
+    device.on('hello', (name) => log('hello: ' + name));
+    device.on('desired', (state) => {
+      document.getElementById('lamp').textContent = state.led === 'on' ? '💡' : '⚫';
+      device.report({ led: state.led ?? 'off' });
+    });
+    device.on('error', (error) => log(error.message));
+    device.start();
+  };
+</script>
+</html>

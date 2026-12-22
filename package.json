@@ -1,0 +1,25 @@
+{
+  "name": "sandbox-kit",
+  "version": "0.1.0",
+  "description": "Client library for Sandbox Kit: try and learn cloud services, free and with no sign-up. Devices (IoT) in browsers and Node.js.",
+  "keywords": ["sandbox", "iot", "device", "simulator", "learning"],
+  "license": "MIT",
+  "author": "TANAKA Masayuki",
+  "homepage": "https://sandbox-kit.com/",
+  "repository": { "type": "git", "url": "git+https://github.com/sandbox-kit-com/sandbox-kit-js.git" },
+  "type": "module",
+  "sideEffects": false,
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./iot": { "types": "./dist/iot/index.d.ts", "default": "./dist/iot/index.js" },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.ja.md", "CHANGELOG.md"],
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm test"
+  },
+  "devDependencies": { "esbuild": "^0.25.0", "typescript": "^5.9.0" }
+}

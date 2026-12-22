@@ -1,0 +1,92 @@
+# sandbox-kit（JavaScript）
+
+[English](README.md)
+
+[Sandbox Kit](https://sandbox-kit.com/)（クラウドのサービスを、無料・登録なしで試して学ぶ場所）のクライアントライブラリです。ブラウザと Node.js（20 以上）で動き、ほかのパッケージに頼りません。
+
+今入っているのは **`sandbox-kit/iot`**、[IoT Sandbox Kit](https://iot.sandbox-kit.com/) のデバイスです。管理画面の仮想デバイスもこのライブラリで動いているので、画面で見た動きが、そのままあなたのプログラムの動きです。
+
+> 0.x のあいだは、名前が変わることがあります。Sandbox Kit は、保存も稼働も約束しません。仕事には使わないでください。
+
+## 試す
+
+1. [iot.sandbox-kit.com](https://iot.sandbox-kit.com/) でワークスペースを作り、チャネル `room` を作成する。
+2. `npm install sandbox-kit`
+3. ワークスペースの ID を入れて、動かす:
+
+```js
+import { Device } from 'sandbox-kit/iot';
+
+const device = new Device({
+  url: 'https://iot.sandbox-kit.com/v1/w/<ID>',
+  hardwareId: 'my-first-lamp', // 再起動しても同じ値にする
+  hardware: 'node',
+});
+
+device.on('hello', (name) => console.log('名前は', name));
+device.on('desired', (state) => {          // 画面で決めた、あるべき状態
+  console.log('LED', state.led);
+  device.report({ led: state.led });       // そうなったことを知らせる
+});
+device.onCommand('beep', (command) => {    // 返した値が、コマンドの結果になる
+  console.log('beep', command.args);
+  return { beeped: true };
+});
+device.on('error', (e) => console.error(e.message));
+
+device.start();
+setInterval(() => device.send('room', { temperature: 20 + Math.random() * 5 }), 10_000);
+```
+
+ビルドの道具を使わないときは、1つのファイルを読み込みます。`SandboxKit` という名前で使えます。
+
+```html
+<script src="sandbox-kit-iot.js"></script> <!-- dist/sandbox-kit-iot.js -->
+<script>const device = new SandboxKit.Device({ /* … */ });</script>
+```
+
+## ライブラリが受け持つこと
+
+| 受け持つこと | 理由 |
+|---|---|
+| 名乗り（hello）と、一時トークンが切れたときの名乗り直し | 一時トークンは、わざと短くしてある。そのせいでレコードを失わない |
+| 同期の間隔 | サーバーが決める（`next_sync`）。混んでいるときは、全台をゆっくりにできる |
+| 誰かが操作しているあいだの待ち受け | 指示がすぐ届く。`send()` や `report()` をすると、待ち受けを切り上げて送る |
+| 応答が届かなかったときの送り直し | 同じキーを付けて送る。レコードは二重にならず、コマンドは失われず、2回実行もしない |
+| 計測時刻 | `send()` した時刻を、サーバーの時計に直して付ける。つながらないあいだにためたものも同じ |
+| デバイストークンの保存 | 先に保存し、それから使う。使ったことで、サーバーは保存できたとわかる |
+
+## 設定とメソッド
+
+| 設定 | 既定 | |
+|---|---|---|
+| `url`、`hardwareId` | | 必ず要る |
+| `hardware`、`firmwareVersion`、`info` | | 機種、版、そのほかの情報 |
+| `deviceToken` | | 管理画面でデバイスを登録したとき |
+| `provisioningToken` | | 最初の hello で、自分のデバイストークンを受け取る（自動登録） |
+| `store` | なし | `{ load(), save(token) }`。デバイストークンを、再起動しても残す |
+| `wait` | `true` | 活発なあいだ、指示を待ち受ける |
+| `batchMs` | `1000` | これより短い間隔の送信は、1回にまとめる |
+| `maxRecords` | `1000` | つながらないあいだにためるレコードの数。超えたら古いものから捨て、`dropped` で知らせる |
+
+| メソッド | |
+|---|---|
+| `start()`、`stop()` | 同期を続ける・止める |
+| `send(channel, record)` | レコードを送る。前に測ったものなら `time` を付ける |
+| `report(state)` | 今の状態を知らせる（合わせる。`null` で消す） |
+| `event(type, data, level)`、`log(message, level)`、`info(values)` | イベント、デバイスログ、情報と診断 |
+| `onCommand(name, handler)` | コマンドを受ける。`on('command', …)` と `result(id, status, result)` でもよい |
+| `firmwareStatus(status, version)`、`trustReached(version)` | 更新の進み具合、つなげた信頼のセットの版 |
+| `sync()`、`hello()` | 今すぐ1回だけ。止まっていても使える |
+
+イベント: `desired`・`config`・`command`・`firmware`・`trust`・`hello`・`deviceToken`・`dropped`・`error`・`change`・`request`・`response`。
+
+## 秘密の扱い
+
+ページの中身は、見る人が全部読めます。公開するページに、デバイストークンや API キーを入れないでください。
+
+## 開発
+
+`npm install && npm test`。`test/scenarios/iot.json` に、デバイスがすることを順に書いてあります。Sandbox Kit のどのクライアントライブラリも、同じファイルで確かめます。原本はサーバーのリポジトリにあるので、変えたいときは issue で知らせてください。本物のサーバーで確かめるには、`SANDBOX_KIT_URL=https://iot.sandbox-kit.com/v1/w/<ID> npm test`（チャネル `room` のあるワークスペース）。
+
+MIT License

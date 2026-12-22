@@ -1,0 +1,314 @@
+{
+  "about": [
+    "What a device must do, step by step. Every client library plays these and must send the same requests.",
+    "The original is in the server's repository, whose tests check it against the API definition; do not edit copies.",
+    "Time is virtual: the local clock starts at 1000000 ms and the server's at 1797584400000. No jitter (random is 0).",
+    "device: options of the device. call: something the device's code does. request: the next request must be on its way now",
+    "(body: contains these values; without: has none of these; auth: the bearer token or null; key: requests with the same letter have the",
+    "same Idempotency-Key, other letters other ones, null: no key; body_same_as: the same body as the request with that letter).",
+    "answer: the server answers the request on its way (hello_ok / sync_ok fill in what is not said). lost: no answer comes. cut: the device gave the request up.",
+    "quiet: no request within these ms. pass: time passes. event: this was told to the device's code. store: the saved device token."
+  ],
+  "hello_ok": { "ok": true, "device": "lamp", "authentication": "none", "temporary_token": "tt_1", "expires": "2026-12-18T09:10:00.000Z", "epoch_ms": 1797584400000, "commands": [], "last_command": 0, "desired": { "value": {}, "version": 0 }, "config": { "value": {}, "version": 1 }, "next_sync": 60 },
+  "sync_ok": { "ok": true, "device": "lamp", "commands": [], "last_command": 0, "next_sync": 60 },
+  "scenarios": [
+    {
+      "name": "hello, then sync at the pace the server gives",
+      "why": "The server decides the interval, so it can slow every device down without new firmware.",
+      "steps": [
+        { "call": "start" },
+        { "request": "/hello", "auth": null, "body": { "hardware_id": "aa:01", "hardware": "test", "firmware_version": "1.0.0" } },
+        { "answer": 200, "body": { "next_sync": 60 } },
+        { "event": "hello", "name": "lamp" },
+        { "quiet": 59999 }, { "pass": 1 },
+        { "request": "/sync", "auth": "tt_1", "key": null, "body": { "have": { "desired": 0, "config": 1, "commands": 0 } }, "without": ["records"] },
+        { "answer": 200, "body": { "next_sync": 120 } },
+        { "quiet": 119999 }, { "pass": 1 },
+        { "request": "/sync" }
+      ]
+    },
+    {
+      "name": "records go up at once, with the measured time in server time",
+      "why": "The local clock may be wrong; the difference to the server's clock is learned from the answer to hello.",
+      "steps": [
+        { "call": "start" },
+        { "request": "/hello", "without": ["records"] }, { "answer": 200 },
+        { "pass": 5000 },
+        { "call": "send", "channel": "room", "record": { "temperature": 25.3 } },
+        { "request": "/sync", "key": "A", "body": { "records": { "room": [{ "temperature": 25.3, "time": 1797584405000 }] } }, "without": ["can_wait"] },
+        { "answer": 200 },
+        { "quiet": 59999 }
+      ]
+    },
+    {
+      "name": "records close together go up in one request",
+      "why": "A loop that sends without a pause must not become a request per record.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "body": { "records": { "room": [{ "n": 1 }] } } }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 2 } },
+        { "quiet": 400 },
+        { "call": "send", "channel": "room", "record": { "n": 3 } },
+        { "quiet": 599 }, { "pass": 1 },
+        { "request": "/sync", "body": { "records": { "room": [{ "n": 2, "time": 1797584400000 }, { "n": 3, "time": 1797584400400 }] } } },
+        { "answer": 200 }
+      ]
+    },
+    {
+      "name": "records made before the first connection are kept with their time",
+      "why": "Measuring does not wait for the network.",
+      "steps": [
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "pass": 3000 },
+        { "call": "start" },
+        { "request": "/hello", "without": ["records"] }, { "answer": 200 },
+        { "request": "/sync", "body": { "records": { "room": [{ "n": 1, "time": 1797584397000 }] } } }
+      ]
+    },
+    {
+      "name": "while active, wait for instructions; next_sync 0 means at once",
+      "why": "0 is a value, not a missing one: taken as missing, the device would fall back to a minute.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "active_until": "2026-12-18T09:02:00.000Z", "next_sync": 5 } },
+        { "request": "/sync", "key": null, "body": { "can_wait": 25 } },
+        { "quiet": 10000 },
+        { "answer": 200, "body": { "commands": [{ "id": "7", "name": "beep", "args": { "ms": 100 }, "status": "delivered", "needs_result": true }], "last_command": 7, "next_sync": 0, "active_until": "2026-12-18T09:02:00.000Z" } },
+        { "event": "command", "id": "7", "name": "beep" },
+        { "request": "/sync", "body": { "can_wait": 25, "have": { "commands": 7 } } }
+      ]
+    },
+    {
+      "name": "an empty wait that ends at once does not become a busy loop",
+      "why": "A server that ends waits early must not be hammered.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "active_until": "2026-12-18T09:02:00.000Z" } },
+        { "request": "/sync" }, { "answer": 200, "body": { "next_sync": 0, "active_until": "2026-12-18T09:02:00.000Z" } },
+        { "quiet": 249 }, { "pass": 1 }, { "request": "/sync" }
+      ]
+    },
+    {
+      "name": "a server that takes no waits now is followed",
+      "why": "Waiting holds a place on the server; when they run out, the device comes back later instead.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "active_until": "2026-12-18T09:02:00.000Z", "next_sync": 5 } },
+        { "request": "/sync", "body": { "can_wait": 25 } },
+        { "answer": 200, "body": { "next_sync": 5, "load": "wait_limit", "active_until": "2026-12-18T09:02:00.000Z" } },
+        { "quiet": 4999 }, { "pass": 1 }, { "request": "/sync" }
+      ]
+    },
+    {
+      "name": "when the server is overloaded, uploads keep to its interval too",
+      "why": "Every device slowing down together is what lets the server recover.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200, "body": { "next_sync": 300, "load": "overloaded" } },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "quiet": 299999 }, { "pass": 1 },
+        { "request": "/sync", "body": { "records": { "room": [{ "n": 1 }] } } }
+      ]
+    },
+    {
+      "name": "something to send ends the wait, and goes up at once",
+      "why": "Otherwise a button press or a result would sit in the device until the wait ends.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "active_until": "2026-12-18T09:02:00.000Z" } },
+        { "request": "/sync", "body": { "can_wait": 25 } },
+        { "pass": 5000 },
+        { "call": "report", "state": { "led": "on" } },
+        { "cut": true },
+        { "request": "/sync", "key": "A", "body": { "reported": { "led": "on" } }, "without": ["can_wait"] },
+        { "answer": 200, "body": { "next_sync": 5, "active_until": "2026-12-18T09:02:05.000Z" } },
+        { "request": "/sync", "body": { "can_wait": 25 } }
+      ]
+    },
+    {
+      "name": "the temporary token ended: hello, then the same upload again",
+      "why": "Temporary tokens are short-lived on purpose; it must not cost a record.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "key": "A", "auth": "tt_1" },
+        { "answer": 401, "body": { "ok": false, "error": "token_expired" } },
+        { "request": "/hello" }, { "answer": 200, "body": { "temporary_token": "tt_2" } },
+        { "request": "/sync", "key": "A", "auth": "tt_2", "body_same_as": "A" }, { "answer": 200 },
+        { "quiet": 59999 }
+      ]
+    },
+    {
+      "name": "hello again shortly before the temporary token ends",
+      "why": "The answer says when it ends, so a refused request every ten minutes can be avoided.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200, "body": { "next_sync": 590 } },
+        { "quiet": 589999 }, { "pass": 1 },
+        { "request": "/hello" }, { "answer": 200, "body": { "temporary_token": "tt_2", "epoch_ms": 1797584990000, "expires": "2026-12-18T09:19:50.000Z" } }
+      ]
+    },
+    {
+      "name": "the answer was lost: the same request with the same key, slower each time",
+      "why": "The device cannot know whether it arrived. With the same key the server takes it once either way.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "key": "A" }, { "lost": true },
+        { "event": "error" },
+        { "call": "send", "channel": "room", "record": { "n": 2 } },
+        { "quiet": 999 }, { "pass": 1 },
+        { "request": "/sync", "key": "A", "body_same_as": "A" }, { "lost": true },
+        { "quiet": 1999 }, { "pass": 1 },
+        { "request": "/sync", "key": "A", "body_same_as": "A" }, { "answer": 200 },
+        { "pass": 1000 },
+        { "request": "/sync", "key": "B", "body": { "records": { "room": [{ "n": 2 }] } } }
+      ]
+    },
+    {
+      "name": "a hello whose answer was lost is sent with the same key",
+      "why": "Otherwise a temporary token and a device token could be made for an answer nobody read.",
+      "steps": [
+        { "call": "start" },
+        { "request": "/hello", "key": "A" }, { "lost": true },
+        { "quiet": 999 }, { "pass": 1 },
+        { "request": "/hello", "key": "A" }, { "answer": 200 },
+        { "event": "hello", "name": "lamp" }
+      ]
+    },
+    {
+      "name": "a command that comes twice runs once",
+      "why": "After a lost answer the server hands commands over again; beeping twice would be wrong.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "commands": [{ "id": "7", "name": "beep", "args": {}, "status": "delivered", "needs_result": true }], "last_command": 7 } },
+        { "event": "command", "id": "7", "name": "beep" },
+        { "call": "result", "id": "7", "status": "done", "result": { "beeped": true } },
+        { "request": "/sync", "body": { "results": [{ "id": "7", "status": "done", "result": { "beeped": true } }], "have": { "commands": 7 } } },
+        { "answer": 200, "body": { "last_command": 8, "commands": [{ "id": "7", "name": "beep", "args": {}, "status": "delivered", "needs_result": true }, { "id": "8", "name": "blink", "args": {}, "status": "delivered", "needs_result": true }] } },
+        { "event": "command", "id": "8", "name": "blink" },
+        { "no_event": "command" }
+      ]
+    },
+    {
+      "name": "a device token is saved, then used at once",
+      "why": "The hello with it tells the server the device kept it. Until then the screen says it is waiting.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello", "auth": null },
+        { "answer": 200, "body": { "device_token": "dt_1" } },
+        { "event": "device_token", "token": "dt_1" },
+        { "store": "dt_1" },
+        { "request": "/hello", "auth": "dt_1" },
+        { "answer": 200, "body": { "authentication": "token", "temporary_token": "tt_2" } },
+        { "quiet": 59999 }, { "pass": 1 },
+        { "request": "/sync", "auth": "tt_2" }
+      ]
+    },
+    {
+      "name": "provisioning: the shared token once, then its own",
+      "why": "Every board can run the same firmware and still end up with a key of its own.",
+      "device": { "provisioning_token": "pt_1" },
+      "steps": [
+        { "call": "start" }, { "request": "/hello", "auth": null, "body": { "provisioning_token": "pt_1" } },
+        { "answer": 200, "body": { "device_token": "dt_1", "authentication": "token" } },
+        { "request": "/hello", "auth": "dt_1", "without": ["provisioning_token"] }, { "answer": 200, "body": { "authentication": "token" } }
+      ]
+    },
+    {
+      "name": "refused at the entrance: try again slowly",
+      "why": "Someone has to change something on the screen; asking every second would only fill the log.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 401, "body": { "ok": false, "error": "authentication_required" } },
+        { "event": "error", "code": "authentication_required" },
+        { "quiet": 299999 }, { "pass": 1 }, { "request": "/hello" }
+      ]
+    },
+    {
+      "name": "disabled on the screen: stop sending, keep what was measured",
+      "why": "A device stopped on purpose must not keep knocking, and nothing is lost when it is enabled again.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "key": "A" }, { "answer": 403, "body": { "ok": false, "error": "device_disabled" } },
+        { "quiet": 299999 }, { "pass": 1 },
+        { "request": "/hello" }, { "answer": 200, "body": { "temporary_token": "tt_2" } },
+        { "request": "/sync", "key": "A", "body_same_as": "A" }
+      ]
+    },
+    {
+      "name": "too many requests: wait as long as the server says",
+      "why": "Retry-After is the server's own estimate; guessing shorter only gets refused again.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "key": "A" },
+        { "answer": 429, "headers": { "Retry-After": "30" }, "body": { "ok": false, "error": "too_many_requests" } },
+        { "quiet": 29999 }, { "pass": 1 }, { "request": "/sync", "key": "A", "body_same_as": "A" }
+      ]
+    },
+    {
+      "name": "an upload the server refuses for good is dropped, and said",
+      "why": "Sent again forever, it would block everything behind it.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync", "key": "A" }, { "answer": 413, "body": { "ok": false, "error": "too_large" } },
+        { "event": "dropped", "count": 1, "reason": "too_large" },
+        { "call": "send", "channel": "room", "record": { "n": 2 } },
+        { "pass": 1000 },
+        { "request": "/sync", "key": "B", "body": { "records": { "room": [{ "n": 2 }] } } }
+      ]
+    },
+    {
+      "name": "no connection for long: the oldest records go first, and it is said",
+      "why": "Memory is limited. Dropping silently would look like a gap in the sensor.",
+      "device": { "max_records": 2 },
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "lost": true },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "call": "send", "channel": "room", "record": { "n": 2 } },
+        { "call": "send", "channel": "room", "record": { "n": 3 } },
+        { "event": "dropped", "count": 1, "reason": "too_many" },
+        { "pass": 1000 },
+        { "request": "/hello" }, { "answer": 200 },
+        { "request": "/sync", "body": { "records": { "room": [{ "n": 2 }, { "n": 3 }] } } }
+      ]
+    },
+    {
+      "name": "two devices with one hardware ID do not fight at full speed",
+      "why": "The last hello wins, so each ends the other's temporary token. Slowing down keeps the log readable.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 200 },
+        { "call": "send", "channel": "room", "record": { "n": 1 } },
+        { "request": "/sync" }, { "answer": 401, "body": { "ok": false, "error": "token_expired" } },
+        { "request": "/hello" }, { "answer": 200 },
+        { "request": "/sync" }, { "answer": 401, "body": { "ok": false, "error": "token_expired" } },
+        { "request": "/hello" }, { "answer": 200 },
+        { "request": "/sync" }, { "answer": 401, "body": { "ok": false, "error": "token_expired" } },
+        { "quiet": 999 }, { "pass": 1 }, { "request": "/hello" }
+      ]
+    },
+    {
+      "name": "desired and config are told when they change, and the version is sent back",
+      "why": "The server sends only what is newer than what the device says it has.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" },
+        { "answer": 200, "body": { "desired": { "value": { "led": "on" }, "version": 3 }, "config": { "value": { "interval_s": 10 }, "version": 9 } } },
+        { "event": "desired", "value": { "led": "on" }, "version": 3 },
+        { "event": "config", "value": { "interval_s": 10 }, "version": 9 },
+        { "pass": 60000 },
+        { "request": "/sync", "body": { "have": { "desired": 3, "config": 9 } } }, { "answer": 200 },
+        { "no_event": "desired" }
+      ]
+    },
+    {
+      "name": "the workspace is gone: stop",
+      "why": "It will not come back under the same ID.",
+      "steps": [
+        { "call": "start" }, { "request": "/hello" }, { "answer": 404, "body": { "ok": false, "error": "not_found" } },
+        { "event": "error", "code": "not_found" },
+        { "quiet": 3600000 }
+      ]
+    }
+  ]
+}
