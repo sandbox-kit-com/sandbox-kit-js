@@ -4,7 +4,7 @@
 
 [Sandbox Kit](https://sandbox-kit.com/)（クラウドのサービスを、無料・登録なしで試して学ぶ場所）のクライアントライブラリです。ブラウザと Node.js（20 以上）で動き、ほかのパッケージに頼りません。
 
-今入っているのは **`sandbox-kit/iot`**、[IoT Sandbox Kit](https://iot.sandbox-kit.com/) のデバイスです。管理画面の仮想デバイスもこのライブラリで動いているので、画面で見た動きが、そのままあなたのプログラムの動きです。
+今入っているのは、[IoT Sandbox Kit](https://iot.sandbox-kit.com/) の **`sandbox-kit/iot`** です。デバイスになる `Device` と、デバイスを相手にするプログラムの `App` があります。管理画面の仮想デバイスもこのライブラリで動いているので、画面で見た動きが、そのままあなたのプログラムの動きです。
 
 > 0.x のあいだは、名前が変わることがあります。Sandbox Kit は、保存も稼働も約束しません。仕事には使わないでください。
 
@@ -80,6 +80,36 @@ setInterval(() => device.send('room', { temperature: 20 + Math.random() * 5 }), 
 | `sync()`、`hello()` | 今すぐ1回だけ。止まっていても使える |
 
 イベント: `desired`・`config`・`command`・`firmware`・`trust`・`hello`・`deviceToken`・`dropped`・`error`・`change`・`request`・`response`。
+
+## アプリ: 読む・変化を受け取る・指示する
+
+反対側、つまりデバイスを相手にする、自分のページやスクリプトです。
+
+```js
+import { App } from 'sandbox-kit/iot';
+
+const app = new App({ url: 'https://iot.sandbox-kit.com/v1/w/<ID>', key: '<API キー>' });
+
+// 今の値と、変わるたびの値。いくつ登録しても、待ち受けは1本にまとめる
+app.onRecord('room', (record) => console.log(record?.values.temperature));
+app.onState('lamp', (state) => console.log('LED は', state.reported.led));
+
+await app.setDesired('lamp', { led: 'on' });              // あるべき状態。再起動のあともそうなる
+const command = await app.command('lamp', 'beep');        // 1回だけ
+await command.finished();
+console.log(command.status, command.result);              // done { beeped: true }
+```
+
+| メソッド | |
+|---|---|
+| `latest(channel)`、`records(channel, {from, to, limit})`、`allRecords(channel)`、`rollups(channel, {period, field})` | チャネルを読む |
+| `state(device)`、`variable(name)` | デバイスのステート、共有の変数を読む |
+| `send(channel, record)`、`setDesired(device, state)`、`setVariable(name, value)` | 書き込む |
+| `command(device, name, args)`、`commandAll({tag}, name, args)`、`command.finished()` | 1回だけやってもらい、結果を待つ |
+| `onRecord`、`onState`、`onVariable` | 変化を受け取る。どれも、やめる関数を返す。合わせて20個まで |
+| `onError(listener)`、`close()` | エラーを受け取る、全部やめる |
+
+チャネルは、閉じていなければキーなしで読めます。ステート・コマンド・変数には API キーが要ります（管理画面で、要る範囲だけを付けて作成します）。誰も操作していないデバイスへのコマンドは、次の同期で届くので、最大1分くらいかかります。ページが隠れているあいだは待ち受けません（サーバーの待ち受けの枠が少ないため）。もう一度見えたときに、そのあいだの分を読みます。`examples/panel.html` は、グラフとスイッチとボタンのあるページの見本です。
 
 ## 秘密の扱い
 

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A panel for IoT Sandbox Kit</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+  body { max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+  input, button { font: inherit; padding: .4rem .7rem; }
+  form { display: grid; gap: .5rem; }
+  section { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 12px; padding: 1rem; margin-top: 1rem; }
+  h2 { font-size: 1rem; margin: 0 0 .5rem; }
+  #value { font-size: 2.5rem; }
+  svg { width: 100%; height: 120px; }
+  polyline { fill: none; stroke: #2457c5; stroke-width: 2; vector-effect: non-scaling-stroke; }
+</style>
+
+<!-- Run "npm run build" first, then open this file through a web server: npx http-server . -->
+<h1>Panel</h1>
+<form id="connect">
+  <input name="url" placeholder="https://iot.sandbox-kit.com/v1/w/&lt;ID&gt;" required>
+  <input name="key" placeholder="An API key with read and control" autocomplete="off">
+  <input name="device" placeholder="The device, for example virtual-1a2b" required>
+  <button>Connect</button>
+</form>
+
+<div id="panel" hidden>
+  <section><h2>temperature in the channel room</h2><div id="value">—</div><svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline id="line"/></svg></section>
+  <section><h2>LED</h2><button id="led" aria-pressed="false">…</button> <span id="waiting"></span></section>
+  <section><h2>Command</h2><button id="blink">blink</button> <span id="result"></span></section>
+</div>
+<p id="error" role="alert"></p>
+
+<script src="../dist/sandbox-kit-iot.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let app;
+
+  $('connect').onsubmit = async (event) => {
+    event.preventDefault();
+    const { url, key, device } = Object.fromEntries(new FormData(event.target));
+    app?.close();
+    app = new SandboxKit.App({ url, key });
+    app.onError((e) => { $('error').textContent = e.message; });
+    $('panel').hidden = false;
+
+    // The chart: what is there already, then each new record.
+    const points = (await app.records('room', { limit: 50 })).records.map((r) => r.values.temperature).filter(Number.isFinite).reverse();
+    let first = true;
+    app.onRecord('room', (record) => {
+      const t = record?.values.temperature;
+      if (!Number.isFinite(t)) return;
+      if (!first || points.length === 0) points.push(t); // the first one told is the newest of the 50
+      first = false;
+      $('value').textContent = t + ' °C';
+      const shown = points.slice(-50), low = Math.min(...shown), high = Math.max(...shown);
+      $('line').setAttribute('points', shown.map((v, i) => `${(i / Math.max(1, shown.length - 1)) * 100},${95 - ((v - low) / (high - low || 1)) * 90}`).join(' '));
+    });
+
+    // The switch shows what the device says it is, not what was asked for.
+    let on = false;
+    app.onState(device, (state) => {
+      on = state.reported.led === 'on';
+      $('led').textContent = on ? '💡 on' : '⚫ off';
+      $('led').setAttribute('aria-pressed', on);
+      $('waiting').textContent = '';
+    });
+    $('led').onclick = async () => {
+      $('waiting').textContent = 'asked; waiting for the device…';
+      await app.setDesired(device, { led: on ? 'off' : 'on' });
+    };
+
+    // Once, with a result.
+    $('blink').onclick = async () => {
+      $('result').textContent = 'sent…';
+      const command = await app.command(device, 'blink', { times: 3 });
+      await command.finished();
+      $('result').textContent = `${command.status} ${JSON.stringify(command.result)}`;
+    };
+  };
+</script>
+</html>

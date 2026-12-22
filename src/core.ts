@@ -39,7 +39,16 @@ export const systemClock: Clock = {
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-export interface PostOptions {
+/** Checks the API URL of a workspace, and takes a slash off its end. */
+export function workspaceUrl(url: string): string {
+  if (!/^https?:\/\/.+\/v1\/w\/[^/<>]+\/?$/.test(url)) throw new TypeError('url is the API URL of a workspace: https://iot.sandbox-kit.com/v1/w/<ID>');
+  return url.replace(/\/$/, '');
+}
+
+export interface RequestOptions {
+  method: 'GET' | 'POST';
+  /** JSON text, for POST. */
+  body?: string;
   token?: string | null;
   /** The same key for the same request: sent again after its answer was lost, it is taken once. */
   key?: string;
@@ -49,9 +58,10 @@ export interface PostOptions {
   clock: Clock;
 }
 
-/** Posts JSON and returns the answer's JSON. Throws ApiError, also when no answer came. */
-export async function post(url: string, body: string, o: PostOptions): Promise<{ status: number; body: JsonObject }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+/** One round trip: returns the answer's JSON. Throws ApiError, also when no answer came. */
+export async function request(url: string, o: RequestOptions): Promise<{ status: number; body: JsonObject }> {
+  const headers: Record<string, string> = {};
+  if (o.body !== undefined) headers['Content-Type'] = 'application/json';
   if (o.token) headers.Authorization = 'Bearer ' + o.token;
   if (o.key) headers['Idempotency-Key'] = o.key;
   const abort = new AbortController();
@@ -61,7 +71,7 @@ export async function post(url: string, body: string, o: PostOptions): Promise<{
   o.signal.addEventListener('abort', stop);
   const timer = o.clock.setTimeout(() => { late = true; stop(); }, o.timeoutMs);
   try {
-    const response = await o.fetch(url, { method: 'POST', headers, body, signal: abort.signal });
+    const response = await o.fetch(url, { method: o.method, headers, body: o.body, signal: abort.signal });
     const text = await response.text();
     let json: JsonObject | null = null;
     try {

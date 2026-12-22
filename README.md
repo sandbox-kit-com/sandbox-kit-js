@@ -4,7 +4,7 @@
 
 Client library for [Sandbox Kit](https://sandbox-kit.com/): a place to try and learn cloud services, free and with no sign-up. It runs in browsers and in Node.js (20 or later), and has no dependencies.
 
-Now in it: **`sandbox-kit/iot`**, a device of [IoT Sandbox Kit](https://iot.sandbox-kit.com/). The virtual devices on its management screen run on this library, so what you see there is what your program does.
+Now in it: **`sandbox-kit/iot`** for [IoT Sandbox Kit](https://iot.sandbox-kit.com/): `Device`, a device, and `App`, a program that works with devices. The virtual devices on its management screen run on this library, so what you see there is what your program does.
 
 > Version 0.x: names may still change. Sandbox Kit promises nothing about storage or availability; do not use it for work.
 
@@ -80,6 +80,36 @@ Without a build tool, load one file; it defines `SandboxKit`:
 | `sync()`, `hello()` | Once now, also while stopped |
 
 Events: `desired`, `config`, `command`, `firmware`, `trust`, `hello`, `deviceToken`, `dropped`, `error`, `change`, `request`, `response`.
+
+## An app: read, follow and operate
+
+The other side: a page or a script of yours that works with the devices.
+
+```js
+import { App } from 'sandbox-kit/iot';
+
+const app = new App({ url: 'https://iot.sandbox-kit.com/v1/w/<ID>', key: '<API key>' });
+
+// Now, and each time it changes. However many you follow, the app makes one wait.
+app.onRecord('room', (record) => console.log(record?.values.temperature));
+app.onState('lamp', (state) => console.log('LED is', state.reported.led));
+
+await app.setDesired('lamp', { led: 'on' });              // how it should be: also after a restart
+const command = await app.command('lamp', 'beep');        // once
+await command.finished();
+console.log(command.status, command.result);              // done { beeped: true }
+```
+
+| Method | |
+|---|---|
+| `latest(channel)`, `records(channel, {from, to, limit})`, `allRecords(channel)`, `rollups(channel, {period, field})` | Read a channel |
+| `state(device)`, `variable(name)` | Read a device's state, a shared variable |
+| `send(channel, record)`, `setDesired(device, state)`, `setVariable(name, value)` | Write |
+| `command(device, name, args)`, `commandAll({tag}, name, args)`, `command.finished()` | Have something done once, and wait for the result |
+| `onRecord`, `onState`, `onVariable` | Follow; each returns a function that stops it. Up to 20 things |
+| `onError(listener)`, `close()` | |
+
+Reading a channel works without a key unless you closed it; states, commands and variables need an API key (made on the management screen, with only the rights it needs). A command to a device nobody is operating arrives at its next sync, up to a minute later. The app does not wait while its page is hidden, because the server has few places for waits; it reads what it missed when the page is seen again. `examples/panel.html` is a page with a chart, a switch and a button.
 
 ## Secrets
 

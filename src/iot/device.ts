@@ -6,12 +6,12 @@
  * losing commands, waiting (long polling) while someone is operating the device, and keeping
  * measured times right even when the local clock is wrong.
  */
-import { ApiError, post, randomKey, systemClock } from '../core.js';
+import { ApiError, randomKey, request, systemClock, workspaceUrl } from '../core.js';
 import type { Clock, Fetch, JsonObject, Json } from '../core.js';
 
 export type Level = 'debug' | 'info' | 'warn' | 'error';
 
-export interface Command {
+export interface ReceivedCommand {
   id: string;
   name: string;
   args: JsonObject;
@@ -62,7 +62,7 @@ export interface DeviceEvents {
   desired: (value: JsonObject, version: number) => void;
   config: (value: JsonObject, version: number) => void;
   /** A command without a handler of onCommand(). Return its result with result(). */
-  command: (command: Command) => void;
+  command: (command: ReceivedCommand) => void;
   firmware: (firmware: JsonObject) => void;
   trust: (trust: JsonObject) => void;
   /** Said hello: the name and the assurance the server gave. */
@@ -111,7 +111,7 @@ export class Device {
   private readonly clock: Clock;
   private readonly random: () => number;
   private readonly listeners: { [K in keyof DeviceEvents]?: DeviceEvents[K][] } = {};
-  private readonly handlers = new Map<string, (command: Command) => unknown>();
+  private readonly handlers = new Map<string, (command: ReceivedCommand) => unknown>();
   private token: string | null;
   private temporary: string | null = null;
   private temporaryEndsAt = 0;
@@ -134,9 +134,8 @@ export class Device {
   private flight: { promise: Promise<void>; abort: AbortController; waiting: boolean } | null = null;
 
   constructor(options: DeviceOptions) {
-    if (!/^https?:\/\/.+\/v1\/w\/[^/]+\/?$/.test(options.url)) throw new TypeError('url is the API URL of a workspace: https://iot.sandbox-kit.com/v1/w/<ID>');
     if (!options.hardwareId) throw new TypeError('hardwareId is needed: a value that tells this device apart');
-    this.options = { ...options, url: options.url.replace(/\/$/, '') };
+    this.options = { ...options, url: workspaceUrl(options.url) };
     this.wait = options.wait ?? true;
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
     this.clock = options.clock ?? systemClock;
@@ -153,7 +152,7 @@ export class Device {
    * Handles the commands of one name. What it returns (or resolves to) is the result; when it
    * throws, the command failed and the message is the result.
    */
-  onCommand(name: string, handler: (command: Command) => unknown): this {
+  onCommand(name: string, handler: (command: ReceivedCommand) => unknown): this {
     this.handlers.set(name, handler);
     return this;
   }
@@ -420,7 +419,8 @@ export class Device {
     this.emit('request', path, body);
     this.changed();
     try {
-      const answer = await post(this.options.url + path, JSON.stringify(body), {
+      const answer = await request(this.options.url + path, {
+        method: 'POST', body: JSON.stringify(body),
         token, key, signal: flight.abort.signal, fetch: this.fetch, clock: this.clock,
         timeoutMs: (this.options.timeoutMs ?? 15_000) + (waiting ? WAIT_S * 1000 : 0),
       });
@@ -513,7 +513,7 @@ export class Device {
     const now = this.clock.now();
     const desired = j.desired as { value: JsonObject; version: number } | undefined;
     const config = j.config as { value: JsonObject; version: number } | undefined;
-    const commands = (Array.isArray(j.commands) ? j.commands : []) as unknown as Command[];
+    const commands = (Array.isArray(j.commands) ? j.commands : []) as unknown as ReceivedCommand[];
     this.nextSync = typeof j.next_sync === 'number' ? j.next_sync : 60;
     this.activeUntil = typeof j.active_until === 'string' ? Date.parse(j.active_until) - (this.offset ?? 0) : null;
     const active = j.active_until !== undefined || j.always_active === true;
@@ -534,7 +534,7 @@ export class Device {
     if (j.trust) this.emit('trust', j.trust as JsonObject);
   }
 
-  private async run(command: Command): Promise<void> {
+  private async run(command: ReceivedCommand): Promise<void> {
     const handler = this.handlers.get(command.name);
     if (!handler) { this.emit('command', command); return; }
     let status: 'done' | 'failed' = 'done';

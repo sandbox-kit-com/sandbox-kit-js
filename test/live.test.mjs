@@ -2,7 +2,7 @@
 //   SANDBOX_KIT_URL=https://iot.sandbox-kit.com/v1/w/<ID> npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Device } from '../dist/iot/index.js';
+import { App, Device } from '../dist/iot/index.js';
 
 const url = process.env.SANDBOX_KIT_URL;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,4 +58,39 @@ test('a real server: send, desired, commands, a lost answer', { skip: !url }, as
   assert.deepEqual(errors, ['network', 'network']);
   device.stop();
   assert.equal(device.running, false);
+});
+
+test('a real server: an app follows, operates and gets the result', { skip: !url || !process.env.SANDBOX_KIT_KEY }, async (t) => {
+  const device = new Device({ url, hardwareId: 'live-app-' + Date.now(), hardware: 'node' });
+  device.on('desired', (v) => { if (v.led) device.report({ led: v.led }); });
+  device.onCommand('beep', (c) => ({ beeped: c.args.ms }));
+  device.onCommand('break', () => { throw new Error('no buzzer'); });
+  const app = new App({ url, key: process.env.SANDBOX_KIT_KEY });
+  t.after(() => { device.stop(); app.close(); });
+  device.start();
+  await until('hello', () => device.name);
+
+  const leds = [], temperatures = [], modes = [], errors = [];
+  app.onError((e) => errors.push(e.message));
+  app.onState(device.name, (s) => leds.push(s.reported.led));
+  app.onRecord('room', (r) => { if (r) temperatures.push(r.values.temperature); });
+  app.onVariable('mode', (v) => modes.push(v));
+  await until('the state of now', () => leds.length === 1);
+
+  const temperature = Math.round(Math.random() * 1e6) / 1e4;
+  device.send('room', { temperature });
+  await until('the record', () => temperatures.includes(temperature));
+  const mode = 'm' + Date.now();
+  await app.setVariable('mode', mode);
+  await until('the variable', () => modes.includes(mode));
+  await app.setDesired(device.name, { led: 'on' });
+  await until('the LED', () => leds.at(-1) === 'on', 70000);
+  const done = await (await app.command(device.name, 'beep', { ms: 100 })).finished({ timeoutMs: 70000 });
+  assert.deepEqual([done.status, done.result], ['done', { beeped: 100 }]);
+  const failed = await (await app.command(device.name, 'break')).finished({ timeoutMs: 70000 });
+  assert.deepEqual([failed.status, failed.result], ['failed', { message: 'no buzzer' }]);
+  let n = 0;
+  for await (const r of app.allRecords('room', { device: device.name, limit: 1 })) n += r.values.temperature === temperature ? 1 : 0;
+  assert.equal(n, 1);
+  assert.deepEqual(errors, []);
 });
