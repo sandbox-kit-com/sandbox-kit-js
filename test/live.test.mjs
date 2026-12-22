@@ -17,7 +17,7 @@ const api = async (method, path, body, token) => {
   return j;
 };
 
-test('a real server: send, desired, commands, a lost answer', { skip: !url }, async () => {
+test('a real server: send, desired, commands, a lost answer', { skip: !url }, async (t) => {
   const id = 'live-' + Date.now();
   // Loses the answer of the next request that matches, after the server has handled it.
   let lose = null, lost = 0;
@@ -31,6 +31,8 @@ test('a real server: send, desired, commands, a lost answer', { skip: !url }, as
   device.on('error', (e) => errors.push(e.code ?? e.message));
   device.on('desired', (v) => { if (v.led) device.report({ led: v.led }); });
   device.onCommand('beep', (c) => { beeps.push(c.id); return { beeped: c.args.ms }; });
+  if (process.env.VERBOSE) for (const e of ['request', 'response']) device.on(e, (...a) => console.log(new Date().toISOString().slice(17), e, JSON.stringify(a).slice(0, 300)));
+  t.after(() => device.stop()); // also after a failure: a running device keeps Node.js alive
   device.start();
   await until('hello', () => device.name);
   // Another program operates the device: it needs a token of its own.
