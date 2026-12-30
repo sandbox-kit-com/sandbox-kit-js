@@ -10,3 +10,5 @@
 - (JA) iot: 大きなものを扱う `app.files`・`device.files`（波形や画像を置く、読む、並べる、消す）
 - (EN) iot: `key` signs hello with a P-256 key instead of showing a token
 - (JA) iot: `key` で、トークンの代わりに P-256 の鍵で名乗りに署名する
+- (EN) iot: `Gateway` carries others that cannot reach the server themselves (BLE, LoRa)
+- (JA) iot: 自分ではつながらないもの（BLE、LoRa）の代わりに送り、受け取る `Gateway`

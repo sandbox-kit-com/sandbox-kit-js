@@ -10,19 +10,9 @@ import { ApiError, FILE_TIMEOUT_MS, randomKey, request, systemClock, tries, work
 import type { Clock, Fetch, JsonObject, Json } from '../core.js';
 import { Files } from './files.js';
 import { sha256 } from './key.js';
+import { Thing } from './thing.js';
+import type { Level, ThingEvents } from './thing.js';
 import type { DeviceKey } from './key.js';
-
-export type Level = 'debug' | 'info' | 'warn' | 'error';
-
-export interface ReceivedCommand {
-  id: string;
-  name: string;
-  args: JsonObject;
-  /** False for a message: nothing is returned for it. */
-  needs_result: boolean;
-  from?: string | null;
-  [key: string]: unknown;
-}
 
 /** Keeps the device token across restarts. Without one, a restarted device has lost its token. */
 export interface TokenStore {
@@ -62,12 +52,7 @@ export interface DeviceOptions {
 
 export type Phase = 'stopped' | 'idle' | 'hello' | 'sync' | 'waiting';
 
-export interface DeviceEvents {
-  /** The state asked for changed (or this is the first one since the start). */
-  desired: (value: JsonObject, version: number) => void;
-  config: (value: JsonObject, version: number) => void;
-  /** A command without a handler of onCommand(). Return its result with result(). */
-  command: (command: ReceivedCommand) => void;
+export interface DeviceEvents extends ThingEvents {
   firmware: (firmware: JsonObject) => void;
   trust: (trust: JsonObject) => void;
   /** Said hello: the name and the assurance the server gave. */
@@ -81,19 +66,22 @@ export interface DeviceEvents {
   response: (path: string, status: number, body: JsonObject) => void;
   /** A request failed, or a handler threw. The device goes on by itself unless it is stopped. */
   error: (error: Error) => void;
-  /** Uploads that will never be sent: too many kept, or refused by the server. */
-  dropped: (count: number, reason: string) => void;
 }
 
-interface QueuedRecord { channel: string; at: number; record: JsonObject }
+/** Puts what others say into a request, and gives them what came for them. */
+export interface Carrier {
+  queued(): boolean;
+  fill(body: JsonObject, most: number, offset: number | null): number;
+  answered(children: JsonObject): void;
+}
+
 interface Batch { key: string; body: JsonObject; count: number }
 
 const WAIT_S = 25;
 const RECORDS_AT_ONCE = 500;
-const LINES_AT_ONCE = 50;
 const SLOW_MS = 300_000;
 
-export class Device {
+export class Device extends Thing<DeviceEvents> {
   readonly options: DeviceOptions;
   /**
    * Files: `put`, `get`, `info`, `list`, `delete`, with the token the device has (no API key). They go
@@ -112,16 +100,12 @@ export class Device {
   nextSync: number | null = null;
   activeUntil: number | null = null;
   wait: boolean;
-  desired: JsonObject | null = null;
-  config: JsonObject | null = null;
-  /** What this device reported (merged). */
-  reported: JsonObject = {};
-
   private readonly fetch: Fetch;
-  private readonly clock: Clock;
+  /** What it carries for others goes with every sync. @internal */
+  gateway: Carrier | null = null;
+  /** @internal */
+  readonly clock: Clock;
   private readonly random: () => number;
-  private readonly listeners: { [K in keyof DeviceEvents]?: DeviceEvents[K][] } = {};
-  private readonly handlers = new Map<string, (command: ReceivedCommand) => unknown>();
   private token: string | null;
   private temporary: string | null = null;
   private temporaryEndsAt = 0;
@@ -131,9 +115,6 @@ export class Device {
   private keys = 0;
   /** Server time minus local time; null until the first answer. */
   private offset: number | null = null;
-  private have: { desired?: number; config?: number; trust?: number; commands?: number } = {};
-  private records: QueuedRecord[] = [];
-  private up: { reported?: JsonObject; info?: JsonObject; logs: Json[]; events: Json[]; results: Json[]; firmware: Json[]; active?: boolean } = { logs: [], events: [], results: [], firmware: [] };
   /** Taken from the queue and sent, not answered yet. Goes again with the same key until it is. */
   private batch: Batch | null = null;
   private lastUploadAt = -Infinity;
@@ -144,6 +125,7 @@ export class Device {
   private flight: { promise: Promise<void>; abort: AbortController; waiting: boolean } | null = null;
 
   constructor(options: DeviceOptions) {
+    super();
     if (!options.hardwareId) throw new TypeError('hardwareId is needed: a value that tells this device apart');
     this.options = { ...options, url: workspaceUrl(options.url) };
     this.wait = options.wait ?? true;
@@ -170,20 +152,6 @@ export class Device {
       };
       return tries(this.clock, ask);
     });
-  }
-
-  on<K extends keyof DeviceEvents>(event: K, listener: DeviceEvents[K]): this {
-    ((this.listeners[event] ??= []) as DeviceEvents[K][]).push(listener);
-    return this;
-  }
-
-  /**
-   * Handles the commands of one name. What it returns (or resolves to) is the result; when it
-   * throws, the command failed and the message is the result.
-   */
-  onCommand(name: string, handler: (command: ReceivedCommand) => unknown): this {
-    this.handlers.set(name, handler);
-    return this;
   }
 
   get deviceToken(): string | null { return this.token; }
@@ -230,45 +198,9 @@ export class Device {
 
   // ---- Sending up ----------------------------------------------------------------------------
 
-  /** Sends a record to a channel. Give `time` in the record when it was measured earlier. */
-  send(channel: string, record: JsonObject): void {
-    this.records.push({ channel, at: this.clock.now(), record });
-    const over = this.records.length - (this.options.maxRecords ?? 1000);
-    if (over > 0) {
-      this.records.splice(0, over);
-      this.emit('dropped', over, 'too_many');
-    }
-    this.uploadSoon();
-  }
-
-  /** Reports the current state. It is merged; null removes a key. */
-  report(state: JsonObject): void {
-    for (const [k, v] of Object.entries(state)) {
-      if (v === null) delete this.reported[k]; else this.reported[k] = v;
-    }
-    this.up.reported = { ...this.up.reported, ...state };
-    this.uploadSoon();
-  }
-
-  event(type: string, data: JsonObject = {}, level: Level = 'info'): void {
-    this.up.events.push({ type, level, data });
-    this.uploadSoon();
-  }
-
-  log(message: string, level: Level = 'info'): void {
-    this.up.logs.push({ level, message });
-    this.uploadSoon();
-  }
-
   /** What the device is, when it changed (`rssi`, `free_heap`…). */
   info(values: JsonObject): void {
     this.up.info = { ...this.up.info, ...values };
-    this.uploadSoon();
-  }
-
-  /** The result of a command. Only for commands without a handler of onCommand(). */
-  result(id: string, status: 'done' | 'failed' = 'done', result: JsonObject = {}): void {
-    this.up.results.push({ id, status, result });
     this.uploadSoon();
   }
 
@@ -313,23 +245,15 @@ export class Device {
 
   // ---- The loop ------------------------------------------------------------------------------
 
-  private emit<K extends keyof DeviceEvents>(event: K, ...args: Parameters<DeviceEvents[K]>): void {
-    for (const listener of (this.listeners[event] ?? []) as ((...a: Parameters<DeviceEvents[K]>) => void)[]) {
-      try { listener(...args); } catch (e) { if (event !== 'error') this.fail(e); }
-    }
-  }
-
-  private fail(e: unknown): void { this.emit('error', e instanceof Error ? e : new Error(String(e))); }
-  private changed(): void { this.emit('change'); }
+  protected recordsKept(): number { return this.options.maxRecords ?? 1000; }
+  private changed(): void { this.tell('change'); }
 
   private hasUploads(): boolean {
-    const u = this.up;
-    return this.batch !== null || this.records.length > 0 || u.reported !== undefined || u.info !== undefined || u.active !== undefined ||
-      u.logs.length + u.events.length + u.results.length + u.firmware.length > 0;
+    return this.batch !== null || this.isQueued() || (this.gateway?.queued() ?? false);
   }
 
-  /** Something to send: do not wait for the next sync, nor for the end of a wait. */
-  private uploadSoon(): void {
+  /** Something to send: do not wait for the next sync, nor for the end of a wait. @internal */
+  uploadSoon(): void {
     if (!this.running) return;
     if (this.flight?.waiting && this.uploadAt() <= this.clock.now()) this.cutWait();
     this.schedule();
@@ -426,13 +350,13 @@ export class Device {
     } else {
       // Refused for what it says: the same again would be refused again.
       if (this.batch) {
-        this.emit('dropped', this.batch.count, e.code);
+        this.tell('dropped', this.batch.count, e.code);
         this.batch = null;
       }
       this.helloKey = null;
       this.notBefore = now + this.backoff();
     }
-    this.emit('error', e);
+    this.tell('error', e);
     this.changed();
   }
 
@@ -445,7 +369,7 @@ export class Device {
   private async call(path: '/hello' | '/sync', body: JsonObject, key: string | undefined, token: string | null, waiting: boolean, sign?: DeviceKey): Promise<JsonObject> {
     const flight = this.flight!;
     this.phase = path === '/hello' ? 'hello' : waiting ? 'waiting' : 'sync';
-    this.emit('request', path, body);
+    this.tell('request', path, body);
     this.changed();
     try {
       const text = JSON.stringify(body);
@@ -454,14 +378,14 @@ export class Device {
         token, key, signal: flight.abort.signal, fetch: this.fetch, clock: this.clock,
         timeoutMs: (this.options.timeoutMs ?? 15_000) + (waiting ? WAIT_S * 1000 : 0),
       });
-      this.emit('response', path, answer.status, answer.body);
+      this.tell('response', path, answer.status, answer.body);
       return answer.body;
     } catch (e) {
       if (flight.abort.signal.aborted) {
-        this.emit('response', path, 0, { ok: false, error: 'cut' });
+        this.tell('response', path, 0, { ok: false, error: 'cut' });
         throw new ApiError(0, 'cut', 'cut short');
       }
-      if (e instanceof ApiError) this.emit('response', path, e.status, { ok: false, error: e.code, message: e.message });
+      if (e instanceof ApiError) this.tell('response', path, e.status, { ok: false, error: e.code, message: e.message });
       throw e;
     }
   }
@@ -541,12 +465,12 @@ export class Device {
         this.token = j.device_token;
         this.temporary = null;
         again = true;
-        this.emit('deviceToken', j.device_token);
+        this.tell('deviceToken', j.device_token);
       } catch (e) { this.fail(e); }
     }
     // Provisioned with a key: the first hello signed with it tells the server the device has it.
     if (body.provisioning_token !== undefined && body.public_key !== undefined) { this.temporary = null; again = true; }
-    this.emit('hello', this.name, this.authentication);
+    this.tell('hello', this.name, this.authentication);
     this.take(j, false);
     if (again) this.nextAt = this.clock.now();
   }
@@ -557,6 +481,7 @@ export class Device {
     if (Object.keys(this.have).length > 0) body.have = { ...this.have };
     // Uploads never wait: if a wait is cut, it has nothing that could have been taken or not.
     if (waiting && !this.batch) body.can_wait = WAIT_S;
+    if (!this.batch) this.gateway?.fill(body, 0, this.offset);
     const j = await this.call('/sync', body, this.batch?.key, this.temporary, waiting);
     this.refusals = 0;
     if (this.batch) this.lastUploadAt = this.clock.now();
@@ -567,66 +492,28 @@ export class Device {
   /** Moves what is queued into one request. */
   private takeBatch(): Batch | null {
     if (!this.hasUploads()) return null;
-    const u = this.up;
     const body: JsonObject = {};
-    const records = this.records.splice(0, RECORDS_AT_ONCE);
-    if (records.length > 0) {
-      const channels: { [channel: string]: Json[] } = {};
-      for (const r of records) {
-        (channels[r.channel] ??= []).push('time' in r.record || this.offset === null ? r.record : { ...r.record, time: r.at + this.offset });
-      }
-      body.records = channels;
-    }
-    if (u.reported) body.reported = u.reported;
-    if (u.info) body.info = u.info;
-    const lines = { logs: u.logs.splice(0, LINES_AT_ONCE), events: u.events.splice(0, LINES_AT_ONCE), results: u.results.splice(0, LINES_AT_ONCE) };
-    for (const [k, v] of Object.entries(lines)) if (v.length > 0) body[k] = v;
-    const firmware = u.firmware.shift();
-    if (firmware !== undefined) body.firmware_status = firmware;
-    if (u.active) body.active = true;
-    delete u.reported; delete u.info; delete u.active;
-    return { key: this.nextKey(), body, count: records.length + lines.logs.length + lines.events.length + lines.results.length };
+    let count = this.fill(body, RECORDS_AT_ONCE, this.offset);
+    if (this.gateway) count += this.gateway.fill(body, RECORDS_AT_ONCE - count, this.offset);
+    return { key: this.nextKey(), body, count };
   }
 
   /** What came down, and when to come back. */
   private take(j: JsonObject, waited: boolean): void {
     const now = this.clock.now();
-    const desired = j.desired as { value: JsonObject; version: number } | undefined;
-    const config = j.config as { value: JsonObject; version: number } | undefined;
-    const commands = (Array.isArray(j.commands) ? j.commands : []) as unknown as ReceivedCommand[];
     this.nextSync = typeof j.next_sync === 'number' ? j.next_sync : 60;
     this.activeUntil = typeof j.active_until === 'string' ? Date.parse(j.active_until) - (this.offset ?? 0) : null;
     const active = j.active_until !== undefined || j.always_active === true;
     // Active: wait for the next instruction at once. `load` says the server is not taking waits now.
     let delay = active && !waited && this.wait && j.load === undefined ? 0 : this.jitter(this.nextSync * 1000);
-    if (waited && delay === 0 && !desired && !config && commands.length === 0) delay = 250;
+    if (waited && delay === 0 && !j.desired && !j.config && !(j.commands as Json[] | undefined)?.length) delay = 250;
     this.nextAt = now + delay;
     // A busy server stretches the interval; uploads keep to it too, and go up together then.
     if (j.load === 'busy' || j.load === 'overloaded') this.notBefore = this.nextAt;
 
-    if (desired) { this.desired = desired.value; this.have.desired = desired.version; this.emit('desired', desired.value, desired.version); }
-    if (config) { this.config = config.value; this.have.config = config.version; this.emit('config', config.value, config.version); }
-    const got = this.have.commands ?? -1;
-    if (typeof j.last_command === 'number') this.have.commands = Math.max(got, j.last_command);
-    // Handed over again after a lost answer: each command runs once.
-    for (const c of commands) if (Number(c.id) > got) void this.run(c);
-    if (j.firmware) this.emit('firmware', ((j.firmware as JsonObject).firmware ?? j.firmware) as JsonObject);
-    if (j.trust) this.emit('trust', j.trust as JsonObject);
-  }
-
-  private async run(command: ReceivedCommand): Promise<void> {
-    const handler = this.handlers.get(command.name);
-    if (!handler) { this.emit('command', command); return; }
-    let status: 'done' | 'failed' = 'done';
-    let result: unknown;
-    try {
-      result = await handler(command);
-    } catch (e) {
-      status = 'failed';
-      result = { message: e instanceof Error ? e.message : String(e) };
-    }
-    if (command.needs_result === false) return;
-    const object = result !== null && typeof result === 'object' && !Array.isArray(result);
-    this.result(command.id, status, (object ? result : result === undefined ? {} : { value: result }) as JsonObject);
+    this.down(j);
+    this.gateway?.answered((j.children ?? {}) as JsonObject);
+    if (j.firmware) this.tell('firmware', ((j.firmware as JsonObject).firmware ?? j.firmware) as JsonObject);
+    if (j.trust) this.tell('trust', j.trust as JsonObject);
   }
 }

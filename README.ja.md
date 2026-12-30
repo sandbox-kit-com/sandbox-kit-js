@@ -97,6 +97,20 @@ const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPri
 
 最初の名乗りで、公開鍵をサーバーに知らせます。管理画面で認証を付ける（または `provisioningToken` を渡す）と、そのあとは、この鍵を持つものだけがそのデバイスとして名乗れます。`deviceKey(pair)` には、Web Crypto の鍵の組を渡せます（IndexedDB に置いた、取り出せない鍵など）。ページの中では、`https://` か `localhost` でだけ使えます。
 
+### ゲートウェイ
+
+BLE や LoRa のセンサーのように、自分ではサーバーにつながらないものの代わりに送り、受け取ります。
+
+```js
+import { Gateway } from 'sandbox-kit/iot';
+
+const gateway = new Gateway(device);
+// 無線を受けるあなたのコードから呼ぶ
+const heard = (address, celsius) => gateway.child(address, 'ble-thermo').send('cold', { temperature: celsius });
+```
+
+子は、サーバーでは1台ずつのデバイスになります。`child()` は、同じ ID ならいつも同じものを返し、`Device` と同じ `send()`・`report()`・`event()`・`log()`・`on()`・`onCommand()` を持ちます。値には、聞こえた時刻が付きます。値がなくても聞こえたときは、`heard()` を呼びます。1分聞こえない子は、送る中身に入れません。だから、止まった子はサーバーでもオフラインになります。先に、管理画面でゲートウェイのプロファイルの通信の型を「ゲートウェイ」にします。
+
 ## アプリ: 読む・変化を受け取る・指示する
 
 反対側、つまりデバイスを相手にする、自分のページやスクリプトです。

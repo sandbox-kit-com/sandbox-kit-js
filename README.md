@@ -97,6 +97,20 @@ const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPri
 
 The first hello tells the server the public key. Attach authentication on the screen (or give a `provisioningToken`), and from then on only this key opens the device. `deviceKey(pair)` takes a key pair of Web Crypto instead, for example one in IndexedDB that cannot be read out. In a page this needs `https://` or `localhost`.
 
+### Gateways
+
+A device can carry what others say that cannot reach the server themselves, such as BLE or LoRa sensors.
+
+```js
+import { Gateway } from 'sandbox-kit/iot';
+
+const gateway = new Gateway(device);
+// call it from your radio code
+const heard = (address, celsius) => gateway.child(address, 'ble-thermo').send('cold', { temperature: celsius });
+```
+
+Each child is a device of its own on the server. `child()` always gives the same object for the same ID, with the `send()`, `report()`, `event()`, `log()`, `on()` and `onCommand()` of a `Device`. Values carry the time they were heard. Call `heard()` when a child is there with nothing to send. A child not heard for a minute is left out, so one that stopped goes offline on the server too. First set the communication of the gateway's profile to "gateway" on the management screen.
+
 ## An app: read, follow and operate
 
 The other side: a page or a script of yours that works with the devices.
