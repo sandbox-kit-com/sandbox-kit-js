@@ -2,7 +2,7 @@
 //   SANDBOX_KIT_URL=https://iot.sandbox-kit.com/v1/w/<ID> npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { App, Device } from '../dist/iot/index.js';
+import { App, createPrivateKey, Device, loadPrivateKey } from '../dist/iot/index.js';
 
 const url = process.env.SANDBOX_KIT_URL;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -115,4 +115,50 @@ test('a real server: files of a device and of an app', { skip: !url || !process.
     await files.delete(name);
     await assert.rejects(files.get(name), (e) => e.status === 404);
   }
+});
+
+// Pairing is a press on the screen: SANDBOX_KIT_CONSOLE=1 lets the test do it (a workspace without a password).
+test('a real server: a device signs hello with its key', { skip: !url || !process.env.SANDBOX_KIT_CONSOLE }, async (t) => {
+  const screen = async (method, path, body) => {
+    const r = await fetch(url.replace('/v1/w/', '/_console/w/') + path, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'test' }, body: body && JSON.stringify(body) });
+    const j = await r.json();
+    assert.ok(r.ok, `${method} ${path}: ${JSON.stringify(j)}`);
+    return j;
+  };
+  const errors = [], all = [];
+  const make = async (hardwareId, more = {}, pem = undefined) => {
+    const device = new Device({ url, hardwareId, hardware: 'node', key: await loadPrivateKey(pem ?? await createPrivateKey()), ...more });
+    device.on('error', (e) => errors.push(e.code ?? e.message));
+    t.after(() => device.stop());
+    all.push(device);
+    return device;
+  };
+  // Pairing: identified only, until somebody attaches authentication on the screen.
+  const pem = await createPrivateKey(), id = 'live-key-' + Date.now();
+  const device = await make(id, {}, pem);
+  device.start();
+  await until('hello', () => device.name);
+  assert.equal(device.authentication, 'none');
+  await screen('POST', `/devices/${device.name}/authenticate`);
+  await device.sync();
+  assert.equal(device.authentication, 'key');
+  device.send('room', { temperature: 20 });
+  await until('sent', () => !device.hasUploads());
+  // Restarted with the same private key, and with a clock that is a day behind.
+  device.stop();
+  const real = { now: () => Date.now() - 86_400_000, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (x) => clearTimeout(x) };
+  const again = await make(id, { clock: real }, pem);
+  await again.hello();
+  assert.deepEqual([again.name, again.authentication], [device.name, 'key']);
+  // Somebody else with the same hardware ID and another key is not taken for it.
+  await assert.rejects((await make(id)).hello(), (e) => e.status === 401);
+  // Provisioning with a key: authenticated at once.
+  const profile = 'live-' + Date.now();
+  await screen('POST', '/profiles', { name: profile });
+  const made = (await screen('POST', `/profiles/${profile}/provisioning`, { provisioning: true })).profile;
+  const token = made.provisioning_token;
+  const fresh = await make(id + '-p', { provisioningToken: token });
+  fresh.start();
+  await until('provisioned', () => fresh.authentication === 'key');
+  assert.deepEqual(errors.filter((e) => e !== 'authentication_required' && e !== 'token_expired').length <= 1, true, errors.join());
 });

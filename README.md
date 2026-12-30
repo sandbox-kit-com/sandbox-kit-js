@@ -66,6 +66,7 @@ Without a build tool, load one file; it defines `SandboxKit`:
 | `hardware`, `firmwareVersion`, `info` | | What the device is |
 | `deviceToken` | | When the device was registered on the screen |
 | `provisioningToken` | | The device gets a token of its own in its first hello |
+| `key` | none | Signs hello with a key instead of a token (below) |
 | `store` | none | `{ load(), save(token) }`: keeps the device token across restarts |
 | `wait` | `true` | Wait for instructions while active |
 | `batchMs` | `1000` | Uploads closer together than this go up in one request |
@@ -82,6 +83,19 @@ Without a build tool, load one file; it defines `SandboxKit`:
 | `sync()`, `hello()` | Once now, also while stopped |
 
 Events: `desired`, `config`, `command`, `firmware`, `trust`, `hello`, `deviceToken`, `dropped`, `error`, `change`, `request`, `response`.
+
+### Signing hello with a key
+
+A device token is enough for most. With a key the device shows nothing secret at all: it signs its hello, and the server only has the public half.
+
+```js
+import { Device, createPrivateKey, loadPrivateKey } from 'sandbox-kit/iot';
+
+const pem = saved ?? await createPrivateKey(); // make it once, and keep it where only the device can read it
+const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPrivateKey(pem) });
+```
+
+The first hello tells the server the public key. Attach authentication on the screen (or give a `provisioningToken`), and from then on only this key opens the device. `deviceKey(pair)` takes a key pair of Web Crypto instead, for example one in IndexedDB that cannot be read out. In a page this needs `https://` or `localhost`.
 
 ## An app: read, follow and operate
 

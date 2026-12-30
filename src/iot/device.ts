@@ -9,6 +9,8 @@
 import { ApiError, FILE_TIMEOUT_MS, randomKey, request, systemClock, tries, workspaceUrl } from '../core.js';
 import type { Clock, Fetch, JsonObject, Json } from '../core.js';
 import { Files } from './files.js';
+import { sha256 } from './key.js';
+import type { DeviceKey } from './key.js';
 
 export type Level = 'debug' | 'info' | 'warn' | 'error';
 
@@ -44,6 +46,8 @@ export interface DeviceOptions {
   /** For provisioning: the device gets its own device token in its first hello. */
   provisioningToken?: string;
   store?: TokenStore;
+  /** Signs hello with a key instead of showing a token. Until the server knows the key, the device is identified only. */
+  key?: DeviceKey;
   /** Wait for instructions while the device is active (default true). */
   wait?: boolean;
   /** Uploads closer together than this go up in one request (default 1000). */
@@ -438,14 +442,15 @@ export class Device {
   private backoff(): number { return this.jitter(Math.min(SLOW_MS, 1000 * 2 ** this.failures++)); }
   private jitter(ms: number): number { return Math.round(ms * (1 + this.random() * 0.2)); }
 
-  private async call(path: '/hello' | '/sync', body: JsonObject, key: string | undefined, token: string | null, waiting: boolean): Promise<JsonObject> {
+  private async call(path: '/hello' | '/sync', body: JsonObject, key: string | undefined, token: string | null, waiting: boolean, sign?: DeviceKey): Promise<JsonObject> {
     const flight = this.flight!;
     this.phase = path === '/hello' ? 'hello' : waiting ? 'waiting' : 'sync';
     this.emit('request', path, body);
     this.changed();
     try {
+      const text = JSON.stringify(body);
       const answer = await request(this.options.url + path, {
-        method: 'POST', body: JSON.stringify(body),
+        method: 'POST', body: text, headers: sign && await this.signed(sign, path, text),
         token, key, signal: flight.abort.signal, fetch: this.fetch, clock: this.clock,
         timeoutMs: (this.options.timeoutMs ?? 15_000) + (waiting ? WAIT_S * 1000 : 0),
       });
@@ -471,6 +476,42 @@ export class Device {
     throw new ApiError(0, 'network', 'the device is not connected');
   }
 
+  /** The headers that prove who sends this body. A signature is taken once, and only near its time. */
+  private async signed(key: DeviceKey, path: string, body: string): Promise<Record<string, string>> {
+    if (this.offset === null) {
+      const url = new URL(this.options.url);
+      const asked = this.clock.now();
+      const { body: j } = await request(url.origin + '/v1/time', {
+        method: 'GET', timeoutMs: this.options.timeoutMs ?? 15_000, signal: this.flight!.abort.signal, fetch: this.fetch, clock: this.clock,
+      });
+      if (typeof j.epoch_ms === 'number') this.offset = j.epoch_ms - Math.round((asked + this.clock.now()) / 2);
+    }
+    const time = String(Math.floor((this.clock.now() + (this.offset ?? 0)) / 1000));
+    const message = `POST\n${new URL(this.options.url).pathname}${path}\n${time}\n${await sha256(body)}`;
+    return { [key.certificate ? 'X-Device-Cert' : 'X-Device-Key']: key.fingerprint, 'X-Signature-Time': time, 'X-Signature': await key.sign(message) };
+  }
+
+  /** Signed when there is a key. One the server does not know yet is told to it, for pairing or provisioning. */
+  private async greet(body: JsonObject): Promise<JsonObject> {
+    const key = this.options.key;
+    if (key) {
+      try {
+        // Each try has a signature of its own: the same one would be refused as a replay.
+        const { provisioning_token: _, ...plain } = body;
+        return await this.call('/hello', plain, undefined, null, false, key);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== 'bad_signature' || !e.message.startsWith('no registered')) {
+          this.offset = null; // perhaps the clock was set: ask for the time again
+          throw e;
+        }
+      }
+      body.public_key = key.publicKey;
+    }
+    // Sent again with the same key, a hello whose answer was lost gives the same answer.
+    this.helloKey ??= this.nextKey();
+    return this.call('/hello', body, this.helloKey, this.token, false);
+  }
+
   private async sayHello(): Promise<void> {
     const o = this.options;
     const body: JsonObject = { hardware_id: o.hardwareId, ...o.info };
@@ -479,10 +520,8 @@ export class Device {
     if (!this.token && o.provisioningToken) body.provisioning_token = o.provisioningToken;
     if (Object.keys(this.have).length > 0) body.have = { ...this.have };
     this.temporary = null;
-    // Sent again with the same key, a hello whose answer was lost gives the same answer.
-    this.helloKey ??= this.nextKey();
     const asked = this.clock.now();
-    const j = await this.call('/hello', body, this.helloKey, this.token, false);
+    const j = await this.greet(body);
     this.helloKey = null;
     this.temporary = String(j.temporary_token);
     this.name = String(j.device);
@@ -501,6 +540,8 @@ export class Device {
         this.emit('deviceToken', j.device_token);
       } catch (e) { this.fail(e); }
     }
+    // Provisioned with a key: the first hello signed with it tells the server the device has it.
+    if (body.provisioning_token !== undefined && body.public_key !== undefined) { this.temporary = null; again = true; }
     this.emit('hello', this.name, this.authentication);
     this.take(j, false);
     if (again) this.nextAt = this.clock.now();

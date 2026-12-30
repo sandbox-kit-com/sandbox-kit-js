@@ -66,6 +66,7 @@ setInterval(() => device.send('room', { temperature: 20 + Math.random() * 5 }), 
 | `hardware`、`firmwareVersion`、`info` | | 機種、版、そのほかの情報 |
 | `deviceToken` | | 管理画面でデバイスを登録したとき |
 | `provisioningToken` | | 最初の hello で、自分のデバイストークンを受け取る（自動登録） |
+| `key` | なし | トークンの代わりに、鍵で名乗りに署名する（下） |
 | `store` | なし | `{ load(), save(token) }`。デバイストークンを、再起動しても残す |
 | `wait` | `true` | 活発なあいだ、指示を待ち受ける |
 | `batchMs` | `1000` | これより短い間隔の送信は、1回にまとめる |
@@ -82,6 +83,19 @@ setInterval(() => device.send('room', { temperature: 20 + Math.random() * 5 }), 
 | `sync()`、`hello()` | 今すぐ1回だけ。止まっていても使える |
 
 イベント: `desired`・`config`・`command`・`firmware`・`trust`・`hello`・`deviceToken`・`dropped`・`error`・`change`・`request`・`response`。
+
+### 名乗りに鍵で署名する
+
+ふだんはデバイストークンで足ります。鍵を使うと、秘密を一度も送りません。デバイスが名乗りに署名し、サーバーは公開鍵だけを持ちます。
+
+```js
+import { Device, createPrivateKey, loadPrivateKey } from 'sandbox-kit/iot';
+
+const pem = saved ?? await createPrivateKey(); // 一度だけ作り、デバイスだけが読める所に残す
+const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPrivateKey(pem) });
+```
+
+最初の名乗りで、公開鍵をサーバーに知らせます。管理画面で認証を付ける（または `provisioningToken` を渡す）と、そのあとは、この鍵を持つものだけがそのデバイスとして名乗れます。`deviceKey(pair)` には、Web Crypto の鍵の組を渡せます（IndexedDB に置いた、取り出せない鍵など）。ページの中では、`https://` か `localhost` でだけ使えます。
 
 ## アプリ: 読む・変化を受け取る・指示する
 
