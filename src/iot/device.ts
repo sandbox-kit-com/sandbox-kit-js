@@ -494,18 +494,22 @@ export class Device {
   /** Signed when there is a key. One the server does not know yet is told to it, for pairing or provisioning. */
   private async greet(body: JsonObject): Promise<JsonObject> {
     const key = this.options.key;
-    if (key) {
+    for (let replays = 0; key; replays++) {
       try {
         // Each try has a signature of its own: the same one would be refused as a replay.
         const { provisioning_token: _, ...plain } = body;
         return await this.call('/hello', plain, undefined, null, false, key);
       } catch (e) {
-        if (!(e instanceof ApiError) || e.code !== 'bad_signature' || !e.message.startsWith('no registered')) {
+        const why = e instanceof ApiError && e.code === 'bad_signature' ? e.message : '';
+        // The connection was cut before the answer, and the browser sent the same again: sign another one.
+        if (why.startsWith('this signature was already used') && replays === 0) continue;
+        if (!why.startsWith('no registered')) {
           this.offset = null; // perhaps the clock was set: ask for the time again
           throw e;
         }
       }
       body.public_key = key.publicKey;
+      break;
     }
     // Sent again with the same key, a hello whose answer was lost gives the same answer.
     this.helloKey ??= this.nextKey();
