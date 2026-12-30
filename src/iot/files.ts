@@ -1,4 +1,4 @@
-/** Files of a workspace: what is larger than a value, such as photos and pictures for a screen. */
+/** Files of a workspace: what is larger than a value, such as a finely measured waveform or a picture for a screen. */
 import { ApiError } from '../core.js';
 import type { FileBody, Json, JsonObject, RequestOptions } from '../core.js';
 
@@ -18,7 +18,7 @@ export interface FileInfo {
 export interface PutOptions {
   /** The media type (default: that of a Blob, or known from the end of the name). */
   type?: string;
-  /** Short strings kept with the file, for example `{ camera: 'front' }`. */
+  /** Short strings kept with the file, for example `{ place: 'front' }`. */
   meta?: { [name: string]: string };
 }
 

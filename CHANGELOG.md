@@ -7,4 +7,4 @@
 - (EN) iot: `App` — read channels, follow records, states and variables with one wait, commands and their results
 - (JA) iot: `App`（チャネルを読む、1本の待ち受けで変化を受け取る、指示と結果）
 - (EN) iot: `app.files` and `device.files` put, read, list and delete what is larger than a value
-- (JA) iot: 大きなものを扱う `app.files`・`device.files`（写真や画像を置く、読む、並べる、消す）
+- (JA) iot: 大きなものを扱う `app.files`・`device.files`（波形や画像を置く、読む、並べる、消す）

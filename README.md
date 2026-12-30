@@ -113,15 +113,15 @@ Reading a channel works without a key unless you closed it; states, commands and
 
 ## Files
 
-What is larger than a value, such as photos and pictures for a screen. `device.files` uses the device's temporary token, `app.files` the API key.
+What is larger than a value, such as a finely measured waveform or a picture for a screen. `device.files` uses the device's temporary token, `app.files` the API key.
 
 ```js
-const file = await device.files.put('cam1/latest.jpg', blob);      // a string, Blob, ArrayBuffer or Uint8Array; the same name again makes a new version
+const file = await device.files.put('pump1/latest.csv', blob);      // a string, Blob, ArrayBuffer or Uint8Array; the same name again makes a new version
 const picture = await device.files.get('signage/menu.png');         // a Blob with its type
 img.src = URL.createObjectURL(picture);
 ```
 
-There are `info(name)`, `list({prefix, limit, cursor})` and `delete(name)` too. They go beside the device's syncs, and a failure is thrown to you, not told to `error`. Up to 256 KB a file, 20 MB and 500 files in all. The ideas are in the guide [Sending photos, showing pictures](https://iot.sandbox-kit.com/docs/files.html).
+There are `info(name)`, `list({prefix, limit, cursor})` and `delete(name)` too. They go beside the device's syncs, and a failure is thrown to you, not told to `error`. Up to 256 KB a file, 20 MB and 500 files in all. The ideas are in the guide [Sending large data, showing pictures](https://iot.sandbox-kit.com/docs/files.html).
 
 ## Secrets
 

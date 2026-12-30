@@ -113,15 +113,15 @@ console.log(command.status, command.result);              // done { beeped: true
 
 ## ファイル
 
-写真や、画面に出す画像のような、値より大きなものです。`device.files` はデバイスの一時トークンで、`app.files` は API キーで読み書きします。
+細かく測った波形や、画面に出す画像のような、値より大きなものです。`device.files` はデバイスの一時トークンで、`app.files` は API キーで読み書きします。
 
 ```js
-const file = await device.files.put('cam1/latest.jpg', blob);      // 文字列、Blob、ArrayBuffer、Uint8Array。同じ名前なら新しい版になる
+const file = await device.files.put('pump1/latest.csv', blob);      // 文字列、Blob、ArrayBuffer、Uint8Array。同じ名前なら新しい版になる
 const picture = await device.files.get('signage/menu.png');         // 型の付いた Blob
 img.src = URL.createObjectURL(picture);
 ```
 
-ほかに `info(name)`、`list({prefix, limit, cursor})`、`delete(name)` があります。デバイスの同期とは別に進み、失敗は `error` ではなく、呼んだところへ返ります。1つ 256 KB まで、全部で 20 MB・500個までです。考え方は、ガイド「[写真を送る、画面に出す](https://iot.sandbox-kit.com/docs/files.html)」にあります。
+ほかに `info(name)`、`list({prefix, limit, cursor})`、`delete(name)` があります。デバイスの同期とは別に進み、失敗は `error` ではなく、呼んだところへ返ります。1つ 256 KB まで、全部で 20 MB・500個までです。考え方は、ガイド「[大きなデータを送る、画面に画像を出す](https://iot.sandbox-kit.com/docs/files.html)」にあります。
 
 ## 秘密の扱い
 
