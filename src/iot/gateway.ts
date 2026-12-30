@@ -13,6 +13,8 @@ export class Child extends Thing<ThingEvents> {
   name: string | null = null;
   protected readonly clock: Clock;
   private heardAt = 0;
+  /** Heard since it was named to the server. */
+  private news = true;
 
   /** @internal */
   constructor(private readonly device: Device, clock: Clock, private readonly most: number, readonly hardwareId: string, readonly hardware?: string) {
@@ -22,7 +24,7 @@ export class Child extends Thing<ThingEvents> {
   }
 
   /** The child is there, with nothing to send. Instructions for it come for a minute after it was heard. */
-  heard(): void { this.heardAt = this.clock.now(); }
+  heard(): void { this.heardAt = this.clock.now(); this.news = true; }
 
   /** Sends a record to a channel. Its time is now, when it was heard, unless it has a `time`. */
   override send(channel: string, record: JsonObject): void { this.heard(); super.send(channel, record); }
@@ -37,7 +39,8 @@ export class Child extends Thing<ThingEvents> {
   /** What goes into the request; null when it says nothing: to name it would keep it online. @internal */
   part(most: number, offset: number | null): { body: JsonObject; count: number } | null {
     const up = most > 0 && this.isQueued();
-    if (!up && this.clock.now() - this.heardAt > HERE_MS) return null;
+    if (!up && !this.news && this.clock.now() - this.heardAt > HERE_MS) return null;
+    this.news = false;
     const body: JsonObject = {};
     const count = up ? this.fill(body, most, offset) : 0;
     if (this.hardware) body.hardware = this.hardware;

@@ -39,8 +39,11 @@ test('children go up and are told what comes down', async (t) => {
   await device.sync();
   assert.equal(sent[2].children, undefined);
   child.heard();
+  now += 120_000; // the next sync came late: still named once
   await device.sync();
   assert.deepEqual(sent[3].children, { a1: { hardware: 'thermo', have: { desired: 3, commands: 7 } } });
+  await device.sync();
+  assert.equal(sent[4].children, undefined);
   answers.push({ children: { a1: { error: 'conflict', message: 'it says hello itself' } } });
   child.log('hi');
   await device.sync();
