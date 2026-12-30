@@ -94,3 +94,25 @@ test('a real server: an app follows, operates and gets the result', { skip: !url
   assert.equal(n, 1);
   assert.deepEqual(errors, []);
 });
+
+test('a real server: files of a device and of an app', { skip: !url || !process.env.SANDBOX_KIT_KEY }, async (t) => {
+  const folder = 'live-files-' + Date.now();
+  const device = new Device({ url, hardwareId: folder, hardware: 'node' }), app = new App({ url, key: process.env.SANDBOX_KIT_KEY });
+  t.after(() => { device.stop(); app.close(); });
+  device.start();
+  await until('waiting', () => device.phase !== 'hello' && device.name);
+  const photo = new Uint8Array(200000).map((_, i) => i * 7 + i / 251);
+  for (const [who, files] of [['device', device.files], ['app', app.files]]) {
+    const name = `${folder}/${who}.jpg`, bytes = async (blob) => new Uint8Array(await blob.arrayBuffer());
+    const put = await files.put(name, photo, { meta: { by: who, place: '店😀' } });
+    assert.deepEqual([put.name, put.version, put.type, put.size, put.meta], [name, 1, 'image/jpeg', 200000, { by: who, place: '店😀' }]);
+    assert.equal((await files.put(name, '二つ目', { type: 'text/plain' })).version, 2);
+    assert.equal(await (await files.get(name)).text(), '二つ目');
+    assert.deepEqual(await bytes(await files.get(name, { version: 1 })), photo);
+    assert.equal((await files.info(name)).size, 9);
+    assert.deepEqual((await files.list({ prefix: folder + '/', limit: 10 })).files.map((f) => f.name), [name]);
+    await assert.rejects(files.put(name, new Uint8Array(262145)), (e) => e.status === 413 && e.code === 'too_large');
+    await files.delete(name);
+    await assert.rejects(files.get(name), (e) => e.status === 404);
+  }
+});

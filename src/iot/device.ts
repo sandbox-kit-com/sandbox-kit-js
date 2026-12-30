@@ -6,8 +6,9 @@
  * losing commands, waiting (long polling) while someone is operating the device, and keeping
  * measured times right even when the local clock is wrong.
  */
-import { ApiError, randomKey, request, systemClock, workspaceUrl } from '../core.js';
+import { ApiError, FILE_TIMEOUT_MS, randomKey, request, systemClock, tries, workspaceUrl } from '../core.js';
 import type { Clock, Fetch, JsonObject, Json } from '../core.js';
+import { Files } from './files.js';
 
 export type Level = 'debug' | 'info' | 'warn' | 'error';
 
@@ -90,6 +91,11 @@ const SLOW_MS = 300_000;
 
 export class Device {
   readonly options: DeviceOptions;
+  /**
+   * Files: `put`, `get`, `info`, `list`, `delete`, with the token the device has (no API key). They go
+   * beside the syncs, and a failure is thrown to you, not told to `error`.
+   */
+  readonly files: Files;
   /** The name the server gave, after the first hello. */
   name: string | null = null;
   /** `none` (identified only), `token` or `key`; null before the first hello. */
@@ -141,6 +147,25 @@ export class Device {
     this.clock = options.clock ?? systemClock;
     this.random = options.random ?? Math.random;
     this.token = options.store?.load() || options.deviceToken || null;
+    this.files = new Files((o, path, upload) => {
+      const key = o.method === 'PUT' ? this.nextKey() : undefined;
+      let again = true;
+      const ask = async (): ReturnType<typeof request> => {
+        const token = await this.usable();
+        try {
+          return await request(this.options.url + (upload ? '/device' : '') + path, {
+            ...o, key, token, signal: new AbortController().signal, fetch: this.fetch, clock: this.clock,
+            timeoutMs: Math.max(this.options.timeoutMs ?? 0, FILE_TIMEOUT_MS),
+          });
+        } catch (e) {
+          if (!(e instanceof ApiError) || e.status !== 401 || !again) throw e;
+          again = false; // the temporary token ended: once more with a new one
+          if (this.temporary === token) this.temporary = null;
+          return ask();
+        }
+      };
+      return tries(this.clock, ask);
+    });
   }
 
   on<K extends keyof DeviceEvents>(event: K, listener: DeviceEvents[K]): this {
@@ -434,6 +459,16 @@ export class Device {
       if (e instanceof ApiError) this.emit('response', path, e.status, { ok: false, error: e.code, message: e.message });
       throw e;
     }
+  }
+
+  /** The temporary token, after a hello when there is none that still works. */
+  private async usable(): Promise<string> {
+    for (let i = 0; i < 4; i++) {
+      if (this.temporary && this.clock.now() < this.temporaryEndsAt) return this.temporary;
+      if (this.flight && !this.flight.waiting) await this.flight.promise.catch(() => undefined);
+      else await this.hello();
+    }
+    throw new ApiError(0, 'network', 'the device is not connected');
   }
 
   private async sayHello(): Promise<void> {

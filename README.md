@@ -111,6 +111,18 @@ console.log(command.status, command.result);              // done { beeped: true
 
 Reading a channel works without a key unless you closed it; states, commands and variables need an API key (made on the management screen, with only the rights it needs). A command to a device nobody is operating arrives at its next sync, up to a minute later. The app does not wait while its page is hidden, because the server has few places for waits; it reads what it missed when the page is seen again. `examples/panel.html` is a page with a chart, a switch and a button.
 
+## Files
+
+What is larger than a value, such as photos and pictures for a screen. `device.files` uses the device's temporary token, `app.files` the API key.
+
+```js
+const file = await device.files.put('cam1/latest.jpg', blob);      // a string, Blob, ArrayBuffer or Uint8Array; the same name again makes a new version
+const picture = await device.files.get('signage/menu.png');         // a Blob with its type
+img.src = URL.createObjectURL(picture);
+```
+
+There are `info(name)`, `list({prefix, limit, cursor})` and `delete(name)` too. They go beside the device's syncs, and a failure is thrown to you, not told to `error`. Up to 256 KB a file, 20 MB and 500 files in all. The ideas are in the guide [Sending photos, showing pictures](https://iot.sandbox-kit.com/docs/files.html).
+
 ## Secrets
 
 A page's visitors can read everything in it. Do not put a device token or an API key into a page you publish.

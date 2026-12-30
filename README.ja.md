@@ -111,6 +111,18 @@ console.log(command.status, command.result);              // done { beeped: true
 
 チャネルは、閉じていなければキーなしで読めます。ステート・コマンド・変数には API キーが要ります（管理画面で、要る範囲だけを付けて作成します）。誰も操作していないデバイスへのコマンドは、次の同期で届くので、最大1分くらいかかります。ページが隠れているあいだは待ち受けません（サーバーの待ち受けの枠が少ないため）。もう一度見えたときに、そのあいだの分を読みます。`examples/panel.html` は、グラフとスイッチとボタンのあるページの見本です。
 
+## ファイル
+
+写真や、画面に出す画像のような、値より大きなものです。`device.files` はデバイスの一時トークンで、`app.files` は API キーで読み書きします。
+
+```js
+const file = await device.files.put('cam1/latest.jpg', blob);      // 文字列、Blob、ArrayBuffer、Uint8Array。同じ名前なら新しい版になる
+const picture = await device.files.get('signage/menu.png');         // 型の付いた Blob
+img.src = URL.createObjectURL(picture);
+```
+
+ほかに `info(name)`、`list({prefix, limit, cursor})`、`delete(name)` があります。デバイスの同期とは別に進み、失敗は `error` ではなく、呼んだところへ返ります。1つ 256 KB まで、全部で 20 MB・500個までです。考え方は、ガイド「[写真を送る、画面に出す](https://iot.sandbox-kit.com/docs/files.html)」にあります。
+
 ## 秘密の扱い
 
 ページの中身は、見る人が全部読めます。公開するページに、デバイストークンや API キーを入れないでください。

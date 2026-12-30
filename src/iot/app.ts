@@ -6,8 +6,9 @@
  * reading what changed, connecting again without missing a change, not waiting while the page is
  * hidden, and sending again without doubling when an answer was lost.
  */
-import { ApiError, randomKey, request, systemClock, workspaceUrl } from '../core.js';
+import { ApiError, FILE_TIMEOUT_MS, randomKey, request, systemClock, tries, workspaceUrl } from '../core.js';
 import type { Clock, Fetch, Json, JsonObject } from '../core.js';
+import { Files } from './files.js';
 
 export interface AppOptions {
   /** The API URL of the workspace: `https://iot.sandbox-kit.com/v1/w/<ID>`. */
@@ -99,10 +100,11 @@ interface Target {
 
 const WAIT_S = 25;
 const MOST = 20;
-const TRIES = 3;
 
 export class App {
   readonly url: string;
+  /** Files: `put`, `get`, `info`, `list`, `delete`. They need a key, unless the folder is open to anyone. */
+  readonly files: Files;
   private readonly o: AppOptions;
   private readonly fetch: Fetch;
   private readonly clock: Clock;
@@ -122,6 +124,13 @@ export class App {
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
     this.clock = options.clock ?? systemClock;
     this.random = options.random ?? Math.random;
+    this.files = new Files((o, path) => {
+      const key = o.method === 'PUT' ? randomKey(this.random) : undefined;
+      return tries(this.clock, () => request(this.url + path, {
+        ...o, key, token: this.o.key ?? null, signal: new AbortController().signal, fetch: this.fetch, clock: this.clock,
+        timeoutMs: Math.max(this.o.timeoutMs ?? 0, FILE_TIMEOUT_MS),
+      }));
+    });
     if (typeof document !== 'undefined' && !options.waitWhenHidden) document.addEventListener('visibilitychange', this.onVisibility);
   }
 
@@ -392,16 +401,8 @@ export class App {
   private get(path: string, query: object = {}): Promise<JsonObject> { return this.tries('GET', path, query as Query); }
   private post(path: string, body: JsonObject): Promise<JsonObject> { return this.tries('POST', path, {}, JSON.stringify(body), randomKey(this.random)); }
 
-  /** Up to three times when no answer came or the server failed; with the same key it is done once. */
-  private async tries(method: 'GET' | 'POST', path: string, query: Query, body?: string, key?: string): Promise<JsonObject> {
-    for (let i = 1; ; i++) {
-      try {
-        return await this.once(method, path, query, body, key, new AbortController().signal);
-      } catch (e) {
-        if (!(e instanceof ApiError) || i >= TRIES || (e.status !== 0 && e.status < 500) || (e.retryAfter ?? 0) > 5) throw e;
-        await new Promise<void>((resolve) => { this.clock.setTimeout(resolve, (e.retryAfter ?? i) * 1000); });
-      }
-    }
+  private tries(method: 'GET' | 'POST', path: string, query: Query, body?: string, key?: string): Promise<JsonObject> {
+    return tries(this.clock, () => this.once(method, path, query, body, key, new AbortController().signal));
   }
 
   private async once(method: 'GET' | 'POST', path: string, query: Query, body: string | undefined, key: string | undefined, signal: AbortSignal, waitMs = 0): Promise<JsonObject> {

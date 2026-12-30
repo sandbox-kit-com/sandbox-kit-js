@@ -45,10 +45,18 @@ export function workspaceUrl(url: string): string {
   return url.replace(/\/$/, '');
 }
 
+export type FileBody = string | Blob | ArrayBuffer | Uint8Array;
+
+/** How long a file may take, on a slow connection too. */
+export const FILE_TIMEOUT_MS = 60_000;
+
 export interface RequestOptions {
-  method: 'GET' | 'POST';
-  /** JSON text, for POST. */
-  body?: string;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  /** JSON text, unless `headers` says what it is. */
+  body?: FileBody;
+  headers?: Record<string, string>;
+  /** Take the answer as it is, not as JSON. */
+  blob?: boolean;
   token?: string | null;
   /** The same key for the same request: sent again after its answer was lost, it is taken once. */
   key?: string;
@@ -59,9 +67,9 @@ export interface RequestOptions {
 }
 
 /** One round trip: returns the answer's JSON. Throws ApiError, also when no answer came. */
-export async function request(url: string, o: RequestOptions): Promise<{ status: number; body: JsonObject }> {
-  const headers: Record<string, string> = {};
-  if (o.body !== undefined) headers['Content-Type'] = 'application/json';
+export async function request(url: string, o: RequestOptions): Promise<{ status: number; body: JsonObject; blob?: Blob }> {
+  const headers: Record<string, string> = o.body === undefined ? {} : { 'Content-Type': 'application/json' };
+  Object.assign(headers, o.headers);
   if (o.token) headers.Authorization = 'Bearer ' + o.token;
   if (o.key) headers['Idempotency-Key'] = o.key;
   const abort = new AbortController();
@@ -71,7 +79,8 @@ export async function request(url: string, o: RequestOptions): Promise<{ status:
   o.signal.addEventListener('abort', stop);
   const timer = o.clock.setTimeout(() => { late = true; stop(); }, o.timeoutMs);
   try {
-    const response = await o.fetch(url, { method: o.method, headers, body: o.body, signal: abort.signal });
+    const response = await o.fetch(url, { method: o.method, headers, body: o.body as BodyInit | undefined, signal: abort.signal });
+    if (o.blob && response.ok) return { status: response.status, body: {}, blob: await response.blob() };
     const text = await response.text();
     let json: JsonObject | null = null;
     try {
@@ -95,6 +104,18 @@ export async function request(url: string, o: RequestOptions): Promise<{ status:
   } finally {
     o.clock.clearTimeout(timer);
     o.signal.removeEventListener('abort', stop);
+  }
+}
+
+/** Up to three times when no answer came or the server failed. Give each try the same key, and it is done once. */
+export async function tries<T>(clock: Clock, run: () => Promise<T>): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await run();
+    } catch (e) {
+      if (!(e instanceof ApiError) || i >= 3 || (e.status !== 0 && e.status < 500) || (e.retryAfter ?? 0) > 5) throw e;
+      await new Promise<void>((resolve) => { clock.setTimeout(resolve, (e.retryAfter ?? i) * 1000); });
+    }
   }
 }
 
