@@ -150,6 +150,21 @@ test('a real server: a device signs hello with its key', { skip: !url || !proces
   const again = await make(id, { clock: real }, pem);
   await again.hello();
   assert.deepEqual([again.name, again.authentication], [device.name, 'key']);
+  // With a certificate: asked for once, shown after that; revoked, the key opens the way to another.
+  const kept = [], store = { load: () => kept.at(-1) ?? null, save: (c) => kept.push(c) };
+  const certified = await make(id, { certificate: store }, pem);
+  await certified.hello();
+  assert.equal(kept.length, 1);
+  assert.match(kept[0], /BEGIN CERTIFICATE-/);
+  certified.sayHelloAgain();
+  await certified.hello();
+  assert.deepEqual([kept.length, certified.shown, certified.authentication], [1, true, 'key']);
+  const listed = (await screen('GET', '/certificates')).certificates.filter((c) => c.kind === 'certificate' && c.device === device.name);
+  assert.equal(listed.length, 1);
+  await screen('POST', `/certificates/${listed[0].fingerprint}/revoke`, {});
+  const third = await make(id, { certificate: store }, pem);
+  await third.hello();
+  assert.deepEqual([kept.length, third.shown, third.authentication], [2, false, 'key']);
   // Somebody else with the same hardware ID and another key is not taken for it.
   await assert.rejects((await make(id)).hello(), (e) => e.status === 401);
   // Provisioning with a key: authenticated at once.

@@ -67,6 +67,7 @@ setInterval(() => device.send('room', { temperature: 20 + Math.random() * 5 }), 
 | `deviceToken` | | 管理画面でデバイスを登録したとき |
 | `provisioningToken` | | 最初の hello で、自分のデバイストークンを受け取る（自動登録） |
 | `key` | なし | トークンの代わりに、鍵で名乗りに署名する（下） |
+| `certificate` | なし | 鍵の証明書の置き場所。`load()` と `save(pem)`（下） |
 | `store` | なし | `{ load(), save(token) }`。デバイストークンを、再起動しても残す |
 | `wait` | `true` | 活発なあいだ、指示を待ち受ける |
 | `batchMs` | `1000` | これより短い間隔の送信は、1回にまとめる |
@@ -96,6 +97,13 @@ const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPri
 ```
 
 最初の名乗りで、公開鍵をサーバーに知らせます。管理画面で認証を付ける（または `provisioningToken` を渡す）と、そのあとは、この鍵を持つものだけがそのデバイスとして名乗れます。`deviceKey(pair)` には、Web Crypto の鍵の組を渡せます（IndexedDB に置いた、取り出せない鍵など）。ページの中では、`https://` か `localhost` でだけ使えます。
+
+`certificate` を渡すと、同じ鍵の証明書で名乗ります。証明書は、鍵がだれのものかを認証局が保証したもので、期限があります。デバイスは、認証できたあとに、ワークスペースの認証局へ頼んで証明書をもらい（1年有効）、渡された置き場所に置き、期限の3分の2が過ぎたら次をもらいます。期限が切れたり失効したりしたら、登録済みの鍵で名乗って、もらい直します。デバイスを締め出すときは、鍵も失効させます。
+
+```js
+const certificate = { load: () => localStorage.getItem('lamp-crt'), save: (pem) => localStorage.setItem('lamp-crt', pem) };
+const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPrivateKey(pem), certificate });
+```
 
 ### ゲートウェイ
 

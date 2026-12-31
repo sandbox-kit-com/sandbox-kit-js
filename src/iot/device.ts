@@ -9,10 +9,10 @@
 import { ApiError, FILE_TIMEOUT_MS, randomKey, request, systemClock, tries, workspaceUrl } from '../core.js';
 import type { Clock, Fetch, JsonObject, Json } from '../core.js';
 import { Files } from './files.js';
-import { sha256 } from './key.js';
+import { certificateRequest, readCertificate, sha256 } from './key.js';
 import { Thing } from './thing.js';
 import type { Level, ThingEvents } from './thing.js';
-import type { DeviceKey } from './key.js';
+import type { CertificateFacts, CertificateStore, DeviceKey } from './key.js';
 
 /** Keeps the device token across restarts. Without one, a restarted device has lost its token. */
 export interface TokenStore {
@@ -38,6 +38,11 @@ export interface DeviceOptions {
   store?: TokenStore;
   /** Signs hello with a key instead of showing a token. Until the server knows the key, the device is identified only. */
   key?: DeviceKey;
+  /**
+   * Shows a certificate of the key instead. Once authenticated, the device asks the authority of the workspace
+   * for one, keeps it here, and gets the next after two thirds of its time. Refused or ended: the key as before.
+   */
+  certificate?: CertificateStore;
   /** Wait for instructions while the device is active (default true). */
   wait?: boolean;
   /** Uploads closer together than this go up in one request (default 1000). */
@@ -110,6 +115,9 @@ export class Device extends Thing<DeviceEvents> {
   private temporary: string | null = null;
   private temporaryEndsAt = 0;
   private helloKey: string | null = null;
+  /** Undefined: not read yet. Null: there is none that can be shown. */
+  private certificate: CertificateFacts | null | undefined;
+  private shown = false;
   /** One random part per start and a number: never the same key for two different requests. */
   private keyBase = '';
   private keys = 0;
@@ -410,9 +418,16 @@ export class Device extends Thing<DeviceEvents> {
       });
       if (typeof j.epoch_ms === 'number') this.offset = j.epoch_ms - Math.round((asked + this.clock.now()) / 2);
     }
-    const time = String(Math.floor((this.clock.now() + (this.offset ?? 0)) / 1000));
+    const now = this.clock.now() + (this.offset ?? 0);
+    const time = String(Math.floor(now / 1000));
+    if (this.certificate === undefined) {
+      const kept = this.options.certificate?.load();
+      this.certificate = kept ? await readCertificate(kept).catch(() => null) : null;
+    }
+    const mine = this.certificate && this.certificate.from <= now && now < this.certificate.to ? this.certificate : null;
+    this.shown = mine !== null;
     const message = `POST\n${new URL(this.options.url).pathname}${path}\n${time}\n${await sha256(body)}`;
-    return { [key.certificate ? 'X-Device-Cert' : 'X-Device-Key']: key.fingerprint, 'X-Signature-Time': time, 'X-Signature': await key.sign(message) };
+    return { [mine || key.certificate ? 'X-Device-Cert' : 'X-Device-Key']: mine?.fingerprint ?? key.fingerprint, 'X-Signature-Time': time, 'X-Signature': await key.sign(message) };
   }
 
   /** Signed when there is a key. One the server does not know yet is told to it, for pairing or provisioning. */
@@ -427,6 +442,10 @@ export class Device extends Thing<DeviceEvents> {
         const why = e instanceof ApiError && e.code === 'bad_signature' ? e.message : '';
         // The connection was cut before the answer, and the browser sent the same again: sign another one.
         if (why.startsWith('this signature was already used') && replays === 0) continue;
+        if (this.shown && /^(no registered|the certificate)/.test(why)) {
+          this.certificate = null; // ended or revoked: with the key as before
+          continue;
+        }
         if (!why.startsWith('no registered')) {
           this.offset = null; // perhaps the clock was set: ask for the time again
           throw e;
@@ -473,6 +492,24 @@ export class Device extends Thing<DeviceEvents> {
     this.tell('hello', this.name, this.authentication);
     this.take(j, false);
     if (again) this.nextAt = this.clock.now();
+    await this.certify();
+  }
+
+  /** After a hello: asks for a certificate when it is time. A failure leaves everything as it was, until the next hello. */
+  private async certify(): Promise<void> {
+    const { key, certificate: store } = this.options;
+    if (!key || !store || !this.temporary || this.authentication === 'none') return;
+    const now = this.clock.now() + (this.offset ?? 0), mine = this.certificate;
+    if (mine && now < mine.from + ((mine.to - mine.from) * 2) / 3) return;
+    try {
+      const { body } = await request(this.options.url + '/device/certificate', {
+        method: 'POST', body: JSON.stringify({ csr: await certificateRequest(key, this.name ?? '') }), token: this.temporary, key: this.nextKey(),
+        signal: this.flight!.abort.signal, fetch: this.fetch, clock: this.clock, timeoutMs: this.options.timeoutMs ?? 15_000,
+      });
+      // Used even when it cannot be kept: then one is asked for at each start, not at each hello.
+      this.certificate = await readCertificate(String(body.certificate));
+      store.save(String(body.certificate));
+    } catch (e) { this.fail(e); }
   }
 
   private async exchange(waiting: boolean): Promise<void> {

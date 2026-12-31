@@ -67,6 +67,7 @@ Without a build tool, load one file; it defines `SandboxKit`:
 | `deviceToken` | | When the device was registered on the screen |
 | `provisioningToken` | | The device gets a token of its own in its first hello |
 | `key` | none | Signs hello with a key instead of a token (below) |
+| `certificate` | none | Where to keep a certificate of the key: `load()` and `save(pem)` (below) |
 | `store` | none | `{ load(), save(token) }`: keeps the device token across restarts |
 | `wait` | `true` | Wait for instructions while active |
 | `batchMs` | `1000` | Uploads closer together than this go up in one request |
@@ -96,6 +97,13 @@ const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPri
 ```
 
 The first hello tells the server the public key. Attach authentication on the screen (or give a `provisioningToken`), and from then on only this key opens the device. `deviceKey(pair)` takes a key pair of Web Crypto instead, for example one in IndexedDB that cannot be read out. In a page this needs `https://` or `localhost`.
+
+With `certificate`, the device shows a certificate of the same key: what an authority says about the key, good for a limited time. Once authenticated, it asks the authority of the workspace for one (good for a year), keeps it in the store, and gets the next after two thirds of the time. When the certificate has ended or is revoked, the device says hello with its key as before and gets another; to shut a device out, revoke its key too.
+
+```js
+const certificate = { load: () => localStorage.getItem('lamp-crt'), save: (pem) => localStorage.setItem('lamp-crt', pem) };
+const device = new Device({ url, hardwareId: 'my-first-lamp', key: await loadPrivateKey(pem), certificate });
+```
 
 ### Gateways
 

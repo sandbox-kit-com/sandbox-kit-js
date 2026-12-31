@@ -11,7 +11,7 @@ export interface DeviceKey {
   /** True when `fingerprint` is that of a certificate, not of the key. */
   readonly certificate?: boolean;
   /** An ECDSA P-256 signature with SHA-256, in DER, as base64. */
-  sign(message: string): Promise<string>;
+  sign(message: string | Uint8Array<ArrayBuffer>): Promise<string>;
 }
 
 const CURVE = { name: 'ECDSA', namedCurve: 'P-256' };
@@ -42,7 +42,7 @@ export async function deviceKey(pair: { privateKey: CryptoKey; publicKey: Crypto
   return {
     publicKey: pem('PUBLIC KEY', spki),
     fingerprint: hex(await crypto.subtle.digest('SHA-256', spki)),
-    sign: async (message) => base64(der(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, text(message))))),
+    sign: async (message) => base64(der(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, typeof message === 'string' ? text(message) : message)))),
   };
 }
 
@@ -58,4 +58,46 @@ export async function loadPrivateKey(privatePem: string): Promise<DeviceKey> {
   const privateKey = await crypto.subtle.importKey('pkcs8', unpem(privatePem), CURVE, true, ['sign']);
   const { d: _, key_ops: __, ...open } = await crypto.subtle.exportKey('jwk', privateKey);
   return deviceKey({ privateKey, publicKey: await crypto.subtle.importKey('jwk', open, CURVE, true, ['verify']) });
+}
+
+/** Where a device keeps its certificate (PEM; not secret). */
+export interface CertificateStore {
+  load(): string | null;
+  save(certificate: string): void;
+}
+
+export interface CertificateFacts {
+  /** SHA-256 of the certificate (DER), in hex. */
+  fingerprint: string;
+  /** Good from and until (epoch milliseconds). */
+  from: number;
+  to: number;
+}
+
+/** What a device needs to know about a certificate (PEM). */
+export async function readCertificate(certificate: string): Promise<CertificateFacts> {
+  const body = certificate.includes('END CERTIFICATE-') ? unpem(certificate) : new Uint8Array();
+  // The two times stand side by side: YYMMDDhhmmssZ.
+  const chars = String.fromCharCode(...body);
+  const m = /\x17\x0d(\d{12})Z\x17\x0d(\d{12})Z/.exec(chars);
+  if (!m) throw new TypeError('not a certificate (PEM)');
+  const when = (t: string): number => {
+    const [y, mo, d, h, mi, s] = t.match(/../g)!.map(Number) as [number, number, number, number, number, number];
+    return Date.UTC(2000 + y, mo - 1, d, h, mi, s);
+  };
+  return { fingerprint: hex(await crypto.subtle.digest('SHA-256', body)), from: when(m[1]!), to: when(m[2]!) };
+}
+
+/** A request for a certificate (CSR, PEM) of this key. */
+export async function certificateRequest(key: DeviceKey, name: string): Promise<string> {
+  const node = (tag: number, ...parts: ArrayLike<number>[]): number[] => {
+    const content = parts.flatMap((p) => Array.from(p));
+    const n = content.length;
+    return [tag, ...(n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255]), ...content];
+  };
+  const who = node(0x30, node(0x31, node(0x30, [6, 3, 0x55, 4, 3], node(0x0c, text(name)))));
+  const asked = Uint8Array.from(node(0x30, [2, 1, 0], who, unpem(key.publicKey), [0xa0, 0]));
+  const signature = Uint8Array.from(atob(await key.sign(asked)), (c) => c.charCodeAt(0));
+  const ecdsaSha256 = [6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
+  return pem('CERTIFICATE REQUEST', Uint8Array.from(node(0x30, asked, node(0x30, ecdsaSha256), node(3, [0], signature))).buffer);
 }
