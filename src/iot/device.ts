@@ -442,8 +442,8 @@ export class Device extends Thing<DeviceEvents> {
         const why = e instanceof ApiError && e.code === 'bad_signature' ? e.message : '';
         // The connection was cut before the answer, and the browser sent the same again: sign another one.
         if (why.startsWith('this signature was already used') && replays === 0) continue;
-        if (this.shown && /^(no registered|the certificate)/.test(why)) {
-          this.certificate = null; // ended or revoked: with the key as before
+        if (this.shown && /^(no registered|the certificate|the signature)/.test(why)) {
+          this.certificate = null; // ended, revoked, or of another key: with the key as before
           continue;
         }
         if (!why.startsWith('no registered')) {
